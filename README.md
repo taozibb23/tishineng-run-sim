@@ -154,7 +154,7 @@ cd ~/Foray_project/tishineng-run-sim
 | `TSN_MIDFACE_UNIT` | 默认 `km`：`middleFaces` 数值按公里处理；设为 `ratio` 时按全程比例处理 |
 | `TSN_BYPASS_CHECKPOINTS` | 默认 `1`：路线未覆盖全部打卡点时允许自动处理并补齐 `okPointList`；设为 `0` 则严格按实际经过点校验 |
 | `TSN_FORCE_CHECKPOINT_ROUTE` | 默认 `1`：生成轨迹时自动插入未经过的打卡点；设为 `0` 关闭补绕 |
-| `TSN_CHECKPOINT_POLL_SEC` | 跑步等待期间刷新打卡点的间隔秒数，默认 20；设为 0 关闭运行中轮询 |
+| `TSN_CHECKPOINT_POLL_SEC` | 跑步等待期间刷新打卡点的间隔秒数，默认 0 关闭；运行中重复调用 getSetting 会拿到服务端新的随机点表，真实模拟时保持 0 |
 | `TSN_LIVE_FACE_DIR` | 临时抓拍图片保存目录，默认 `live_faces/` |
 
 ## 目录结构

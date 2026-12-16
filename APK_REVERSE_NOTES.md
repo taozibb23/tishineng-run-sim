@@ -124,6 +124,8 @@ App 字符串里仍有旧的 `appSecret`（e816…）和公版 `appId`（c929…
 - 实测服务器前置了宝塔 WAF：用 httpx `files=` 生成普通 multipart（key/param 带 `multipart/form-data` part 头）会返回 HTML `from-data请求error`。改为真机格式后成功：boundary 为 `Boundary+16位大写HEX`，key/param 两个字段不带 part Content-Type，文件字段 name=file、filename=fileIOS.jpg、Content-Type=image/jpeg。
 - 使用服务器登记的本人底片加少量随机像素作为人脸图，开始人脸返回 `{"code":0,"msg":"跑步人脸识别成功！","data":true}`；配置里的 `livingFace=1` 并没有拦截这张静态底片。
 - 服务器会间歇性返回 503/`网络繁忙，请稍后再试`，以及连接超时；公版请求和上传增加了重试。每次失败的开始人脸可能消耗“今日已取消跑步”次数，测试时注意额度。
+- 实测运行中每 20 秒重复调用 `getSetting` 会不停返回新的随机 3 个打卡点和新的 `identify`；这不是真实 App 的“打卡点逐步出现”机制，重复轮询会把点表越积越多。`TSN_CHECKPOINT_POLL_SEC` 默认已改为 0（关闭），打卡点以开跑时那份 setting 为准，由 App 本地决定何时显示。
+- 当目标距离恰为 2.5km 时，补绕算法可能来不及在终点前经过最后一个必打点（实测漏 1 个）；把目标里程放到约 2.6km 以上可覆盖全部必打点。测试用 3.0km 目标，仍在合格时长 10~25 分钟内。
 
 ## 结论与下一步
 

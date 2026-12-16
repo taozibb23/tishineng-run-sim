@@ -534,9 +534,10 @@ class TsnRunServer:
             coordinates = f"{latitude},{longitude}"
             taskList.append(self.uploadFace(coordinates=coordinates, sleep=middleUsedTime, faceType=2))
         try:
-            poll_interval = float(os.environ.get('TSN_CHECKPOINT_POLL_SEC', '20'))
+            # 真实 App 的打卡点来自本次 exerciseSetting；运行中重复调用 getSetting 会得到新的随机点表
+            poll_interval = float(os.environ.get('TSN_CHECKPOINT_POLL_SEC', '0'))
         except ValueError:
-            poll_interval = 20.0
+            poll_interval = 0.0
         poll_task = None
         if poll_interval > 0:
             poll_task = asyncio.create_task(self._poll_points(poll_interval))
