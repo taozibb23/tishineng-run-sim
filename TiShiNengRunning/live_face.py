@@ -30,6 +30,7 @@ CAPTURE_HTML = r"""<!doctype html>
          font-family: system-ui, -apple-system, "Microsoft YaHei", sans-serif; display: flex; align-items: center; justify-content: center; }
   .card { width: min(94vw, 560px); padding: 20px; }
   h1 { font-size: 20px; margin: 0 0 12px; font-weight: 600; }
+  #demoBanner { display: none; margin: 0 0 12px; padding: 10px 12px; border-radius: 8px; background: #4a2a10; border: 1px solid #a86420; color: #ffd9a8; font-size: 13px; line-height: 1.6; }
   #prompt { padding: 14px; border-radius: 10px; font-size: 17px; font-weight: 600; margin-bottom: 14px; border: 1px solid #2a3442; background: #161d26; text-align: center; }
   #prompt.active { background: #14351f; border-color: #2f8f4e; color: #a9f3bd; }
   #prompt.idle { color: #9fb0c4; }
@@ -47,6 +48,7 @@ CAPTURE_HTML = r"""<!doctype html>
 <body>
 <div class="card">
   <h1>体适能实时人脸抓拍</h1>
+  <div id="demoBanner">独立演示模式：本页只测试拍照，没有连接跑步程序，也没有学校选择流程。正式使用请在终端运行 start.sh 或 main.py。</div>
   <div id="prompt" class="idle">正在连接跑步程序...</div>
 
   <div id="preview">
@@ -74,6 +76,7 @@ CAPTURE_HTML = r"""<!doctype html>
 let currentReq = null;
 let stream = null;
 let cameraReady = false;
+let demoMode = false;
 
 const promptEl = document.getElementById('prompt');
 const previewEl = document.getElementById('preview');
@@ -82,6 +85,7 @@ const videoEl = document.getElementById('video');
 const shootBtn = document.getElementById('shoot');
 const fileInput = document.getElementById('fileCapture');
 const filePick = document.getElementById('filePick');
+const demoBanner = document.getElementById('demoBanner');
 const msgEl = document.getElementById('msg');
 
 async function initCamera() {
@@ -118,7 +122,7 @@ async function uploadBlob(blob) {
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
-    msgEl.textContent = '已上传，等待跑步程序继续...';
+    msgEl.textContent = demoMode ? '已上传（演示模式，本页未连接跑步程序）' : '已上传，等待跑步程序继续...';
     currentReq = null;
   } catch (e) {
     msgEl.textContent = '上传失败：' + e.message;
@@ -159,10 +163,12 @@ async function poll() {
   try {
     const res = await fetch('/api/status', { cache: 'no-store' });
     const state = await res.json();
+    demoMode = !!state.demo;
+    demoBanner.style.display = demoMode ? 'block' : 'none';
     const pending = state.pending || [];
     const req = pending[0] || null;
     if (req) {
-      const name = ({ 1: '开始人脸', 2: '中途人脸', 3: '结束人脸' })[req.faceType] || '人脸';
+      const name = ({ 0: '演示拍照', 1: '开始人脸', 2: '中途人脸', 3: '结束人脸' })[req.faceType] || '人脸';
       promptEl.textContent = '现在请拍摄：' + name;
       promptEl.className = 'active';
       currentReq = req;
@@ -236,6 +242,7 @@ class LiveFaceCapture:
         self._requests = {}
         self._httpd = None
         self._thread = None
+        self.demo = False
 
     def start(self):
         handler_cls = self._make_handler()
@@ -315,7 +322,7 @@ class LiveFaceCapture:
             if self._requests:
                 newest = max(self._requests.values(), key=lambda x: x["created"])
                 last = {"captured": bool(newest["captured"]), "faceType": newest["faceType"]}
-            return {"pending": pending, "last": last, "now": now_ms}
+            return {"pending": pending, "last": last, "now": now_ms, "demo": bool(self.demo)}
 
     def save_capture(self, req_id, data):
         if not data:
@@ -423,15 +430,16 @@ if __name__ == "__main__":
     args = ap.parse_args()
 
     cap = LiveFaceCapture(out_dir=args.out_dir, host=args.host, port=args.port)
+    cap.demo = bool(args.demo)
     cap.start()
     if args.demo:
-        print("演示模式：页面会持续提示拍照；按 Ctrl+C 停止服务。", flush=True)
+        print("演示模式：本页未连接跑步程序，只会反复提示测试拍照；按 Ctrl+C 停止。", flush=True)
     else:
         print("服务已启动；当前没有拍照请求（正式跑步时由程序自动发起）。按 Ctrl+C 停止。", flush=True)
     try:
         while True:
             if args.demo and not cap.status().get("pending"):
-                cap.request_face(2)
+                cap.request_face(0)
             time.sleep(0.5)
     except KeyboardInterrupt:
         pass

@@ -50,8 +50,11 @@ python3 tsn_path_sim.py --lat 31.2304 --lon 121.4737 --distance 5 --pace 5:30 --
 ### 3. 正式上传
 
 ```bash
-python3 TiShiNengRunning/main.py
+cd ~/Foray_project/tishineng-run-sim
+./start.sh            # 或 python3 TiShiNengRunning/main.py
 ```
+
+主程序是终端菜单：先 `1 更新学校列表` → `2 授权账号` → `3 开始跑步`（选账号、类型、距离、轨迹来源、配速、确认）。确认后终端才会打印抓拍页地址。单独运行 `live_face.py --demo` 只是拍照测试，不连接跑步程序。
 
 “开始跑步”里新增：
 
