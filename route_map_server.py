@@ -25,6 +25,8 @@ ROOT = Path(__file__).resolve().parent
 ROUTES = ROOT / "routes"
 sys.path.insert(0, str(ROOT / "TiShiNengRunning"))
 
+from checkpoint_utils import extract_setting_points, normalize_checkpoints  # noqa: E402
+
 
 def lan_ip():
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -101,71 +103,6 @@ def validate_payload(data):
         "drawn_length_m": round(drawn, 1) if drawn is not None else None,
     }
 
-
-def _num(v):
-    try:
-        if v is None or v == "":
-            return None
-        return float(v)
-    except (TypeError, ValueError):
-        return None
-
-
-def normalize_checkpoints(raw_points):
-    """把服务端 pointList 规范成浏览器可用的点列；尽量保留原字段。"""
-    if isinstance(raw_points, str):
-        try:
-            raw_points = json.loads(raw_points)
-        except (TypeError, ValueError):
-            raw_points = []
-    if not isinstance(raw_points, list):
-        return []
-    out = []
-    for item in raw_points:
-        if not isinstance(item, dict):
-            continue
-        lat = _num(item.get("latitude", item.get("lat")))
-        lon = _num(item.get("longitude", item.get("lon")))
-        if lat is None or lon is None:
-            continue
-        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
-            continue
-        out.append({
-            "lat": lat,
-            "lon": lon,
-            "id": item.get("id"),
-            "content": item.get("content") or item.get("name") or "",
-            "sort": item.get("sort"),
-            "okRadius": _num(item.get("okRadius", item.get("radius"))),
-            "isMustPoint": item.get("isMustPoint"),
-        })
-    # 全部带有效 sort 时按 sort 排，否则保持接口原顺序
-    if out and all(_num(p.get("sort")) is not None for p in out):
-        out.sort(key=lambda p: _num(p.get("sort")))
-    return out
-
-
-def extract_setting_points(setting, campus_id=None):
-    """从 exerciseSetting 中取出打卡点；campusList 存在时按 campusId 选校区。"""
-    if not isinstance(setting, dict):
-        return [], None
-    points = setting.get("list", [])
-    if points == "":
-        points = []
-    chosen_campus = None
-    campus_list = setting.get("campusList")
-    if isinstance(campus_list, list) and campus_list:
-        campus_map = {}
-        for c in campus_list:
-            if isinstance(c, dict) and "id" in c:
-                campus_map[c["id"]] = c.get("point", [])
-        if campus_id in campus_map:
-            points = campus_map[campus_id]
-            chosen_campus = campus_id
-        elif campus_map:
-            chosen_campus = next(iter(campus_map))
-            points = campus_map[chosen_campus]
-    return normalize_checkpoints(points), chosen_campus
 
 
 async def _accounts_async():

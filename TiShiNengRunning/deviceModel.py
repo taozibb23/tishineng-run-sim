@@ -1,5 +1,9 @@
+import json
 import os
 import subprocess
+from pathlib import Path
+
+PROFILE_PATH = Path(__file__).resolve().parent.parent / "device_profile.json"
 
 
 def _android_prop(name):
@@ -13,18 +17,28 @@ def _android_prop(name):
         return None
 
 
-class DeviceModel:
-    """设备画像，默认按 OPPO 手机；可用环境变量或真机属性覆盖。
+def _load_profile():
+    try:
+        with open(PROFILE_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
 
-    服务端如果会与历史记录比对设备型号，请把 TSN_DEVICE_MODEL 设为手机上
-    “设置 -> 关于手机 -> 型号”里的真实值（或 adb shell getprop ro.product.model）。
-    """
+
+class DeviceModel:
+    """设备画像，默认 OPPO；取值优先级：环境变量 > 真机属性 > device_profile.json > 默认值。"""
 
     def __init__(self):
-        self.brand = os.environ.get("TSN_DEVICE_BRAND") or _android_prop("ro.product.brand") or "OPPO"
-        self.model = os.environ.get("TSN_DEVICE_MODEL") or _android_prop("ro.product.model") or "OPPO"
-        self.osver = os.environ.get("TSN_OS_VERSION") or _android_prop("ro.build.version.release") or "14"
-        self.a_list = os.environ.get("TSN_ABI_LIST") or _android_prop("ro.product.cpu.abi") or "arm64-v8a"
+        profile = _load_profile()
+        self.brand = (os.environ.get("TSN_DEVICE_BRAND") or _android_prop("ro.product.brand")
+                      or str(profile.get("brand") or "") or "OPPO")
+        self.model = (os.environ.get("TSN_DEVICE_MODEL") or _android_prop("ro.product.model")
+                      or str(profile.get("model") or "") or "OPPO")
+        self.osver = (os.environ.get("TSN_OS_VERSION") or _android_prop("ro.build.version.release")
+                      or str(profile.get("os_version") or profile.get("osver") or "") or "14")
+        self.a_list = (os.environ.get("TSN_ABI_LIST") or _android_prop("ro.product.cpu.abi")
+                       or str(profile.get("a_list") or "") or "arm64-v8a")
 
 
 deviceModel = DeviceModel()

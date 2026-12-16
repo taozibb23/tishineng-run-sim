@@ -7,6 +7,7 @@ __pycache__/
 face_images/
 live_faces/
 routes/
+device_profile.json
 logs/
 .env
 .venv/

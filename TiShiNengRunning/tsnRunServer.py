@@ -16,6 +16,7 @@ from sqlalchemy import select, func
 from TiShiNengError import TiShiNengError
 from realistic_track import (DensePath, build_ok_points_for_upload, compute_ok_points, generate_auto_route, generate_run, load_route_file)
 from live_face import LiveFaceCapture
+from checkpoint_utils import extract_setting_points, normalize_checkpoints
 from database import get_db
 from models import TsnAccount_Model, RunPath
 from services.tsnAccount.tsnAccountDao import getTsnAccountByid
@@ -281,6 +282,96 @@ class TsnRunServer:
         await self.tsnClient.exerciseRunningFace(modified_image, coordinates, self.identify,
                                                  self.publicRunTypeConvert(self.logRunType), faceType)
 
+    @staticmethod
+    def _normalized_to_raw(points):
+        out = []
+        for p in points or []:
+            raw = {
+                "latitude": p["lat"],
+                "longitude": p["lon"],
+                "id": p.get("id"),
+                "content": p.get("content", ""),
+            }
+            if p.get("sort") is not None:
+                raw["sort"] = p["sort"]
+            if p.get("okRadius") is not None:
+                raw["okRadius"] = p["okRadius"]
+            if p.get("isMustPoint") is not None:
+                raw["isMustPoint"] = p["isMustPoint"]
+            out.append(raw)
+        return out
+
+    def _merge_raw_points(self, incoming_raw):
+        def key(p):
+            pid = p.get("id")
+            if pid not in (None, ""):
+                return ("id", str(pid))
+            try:
+                return ("ll", round(float(p.get("latitude")), 7), round(float(p.get("longitude")), 7))
+            except (TypeError, ValueError):
+                return ("raw", str(p))
+
+        merged = []
+        index = {}
+        for p in list(self.pointList or []) + list(incoming_raw or []):
+            if not isinstance(p, dict):
+                continue
+            k = key(p)
+            if k in index:
+                merged[index[k]] = p
+            else:
+                index[k] = len(merged)
+                merged.append(p)
+        self.pointList = merged
+
+    def _write_live_points(self):
+        try:
+            data = {
+                "timestamp": int(time.time() * 1000),
+                "account_id": int(self.accountId),
+                "run_type": int(self.logRunType.value),
+                "points": normalize_checkpoints(self.pointList or []),
+            }
+            path = Path(__file__).resolve().parent.parent / "routes" / "live_checkpoints.json"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name("live_checkpoints.json.tmp")
+            tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+            os.replace(str(tmp), str(path))
+        except Exception as e:
+            logger.warning(f"写入实时打卡点文件失败: {e}")
+
+    async def _fetch_latest_points(self):
+        try:
+            if self.isPublic:
+                setting = await self.tsnClient.getExerciseSetting(
+                    self.publicRunTypeConvert(self.logRunType),
+                    float(self.startLongitude), float(self.startLatitude))
+            else:
+                setting = await self.tsnClient.getSportSetting(int(self.logRunType.value))
+        except Exception as e:
+            logger.warning(f"刷新打卡点请求失败: {e}")
+            return
+        campus_id = None
+        if isinstance(setting, dict) and isinstance(setting.get("campusList"), list) and setting.get("campusList"):
+            try:
+                user_info = await self.tsnClient.getLoginUserInfo()
+                campus_id = user_info.get("campusId")
+            except Exception as e:
+                logger.warning(f"刷新打卡点读取校区失败: {e}")
+        pts, _ = extract_setting_points(setting, campus_id)
+        if pts:
+            before = len(self.pointList or [])
+            self._merge_raw_points(self._normalized_to_raw(pts))
+            self._write_live_points()
+            added = max(0, len(self.pointList) - before)
+            if added:
+                logger.warning(f"运行中刷新到 {added} 个新打卡点，已写入实时打卡点文件")
+
+    async def _poll_points(self, interval):
+        while True:
+            await asyncio.sleep(interval)
+            await self._fetch_latest_points()
+
     def _resolve_route_source(self):
         """读取用户点选/自动生成路线；不使用历史运动记录。返回 (lat, lon)。"""
         route_path = self.routeFile or os.environ.get('TSN_ROUTE_FILE')
@@ -405,8 +496,6 @@ class TsnRunServer:
         endTimeStr = datetime.datetime.fromtimestamp(endTime / 1000).strftime('%Y-%m-%d %H:%M:%S')
         logger.info(f"跑步中，预计结束时间：{endTimeStr}")
         usedTime = (endTime - int(self.start_timestamp)) // 1000
-        bypass_check = os.environ.get('TSN_BYPASS_CHECKPOINTS', '1').lower() not in ('0', 'false', 'no', 'off')
-        okPointList = build_ok_points_for_upload(path, self.pointList, self.isPublic, bypass=bypass_check)
         distanceKm = sumDistance / 1000
         paceTime = usedTime / distanceKm
         paceMinute = int(paceTime // 60)
@@ -431,7 +520,28 @@ class TsnRunServer:
             longitude = middleFaceItem['longitude']
             coordinates = f"{latitude},{longitude}"
             taskList.append(self.uploadFace(coordinates=coordinates, sleep=middleUsedTime, faceType=2))
-        await asyncio.gather(*taskList)
+        try:
+            poll_interval = float(os.environ.get('TSN_CHECKPOINT_POLL_SEC', '20'))
+        except ValueError:
+            poll_interval = 20.0
+        poll_task = None
+        if poll_interval > 0:
+            poll_task = asyncio.create_task(self._poll_points(poll_interval))
+        try:
+            await asyncio.gather(*taskList)
+            if poll_interval > 0:
+                await self._fetch_latest_points()
+        finally:
+            if poll_task is not None:
+                poll_task.cancel()
+                try:
+                    await poll_task
+                except asyncio.CancelledError:
+                    pass
+                except Exception:
+                    pass
+        bypass_check = os.environ.get('TSN_BYPASS_CHECKPOINTS', '1').lower() not in ('0', 'false', 'no', 'off')
+        okPointList = build_ok_points_for_upload(path, self.pointList, self.isPublic, bypass=bypass_check)
         avgSpeed = round(sumDistance / usedTime * 3.6, 2)
         if self.isEndFace == 1:
             logger.info('结束跑人脸识别')
@@ -464,7 +574,7 @@ class TsnRunServer:
                 avgSpeed=str(avgSpeed),
                 gitudeLatitude=json.dumps(path),
                 stepNumbers=json.dumps(stepNumbers),
-                isSequencePoint="0",
+                isSequencePoint=getattr(self, 'isSequencePoint', '0'),
                 pointList=json.dumps(pointList, ensure_ascii=False),
                 okPointList=json.dumps(okPointList, ensure_ascii=False),
                 isFaceStatus=self.face_status_field,
@@ -565,6 +675,7 @@ class TsnRunServer:
             self.exerciseSetting = await self.tsnClient.getSportSetting(self.logRunType.value)
 
         self.identify = self.exerciseSetting.get('identify', self.identify)
+        self.isSequencePoint = str(self.exerciseSetting.get('isSequencePoint', '0'))
         self.isStartFace = int(self.exerciseSetting.get('isStartFace', 0))
         self.isEndFace = int(self.exerciseSetting.get('isEndFace', 0))
         self.middleFaces = list(self.exerciseSetting.get('middleFaces', []) or [])
@@ -599,6 +710,9 @@ class TsnRunServer:
         if self._route is None:
             self._route, self._routeClosed = generate_auto_route(
                 self._auto_center[0], self._auto_center[1], self.runKiloMeter * 1000, seed=self.seed)
+        bypass_check = os.environ.get('TSN_BYPASS_CHECKPOINTS', '1').lower() not in ('0', 'false', 'no', 'off')
+        force_route = os.environ.get('TSN_FORCE_CHECKPOINT_ROUTE', '1').lower() not in ('0', 'false', 'no', 'off')
+        self._write_live_points()
         logger.info(self.exerciseSetting)
 
         if use_live_face:
@@ -639,8 +753,10 @@ class TsnRunServer:
             self.limitSpeed = self.exerciseSetting['limitSpeed']
             self.endLimitStepFrequency = self.exerciseSetting['endLimitStepFrequency']
 
+        force_points = self.pointList if (bypass_check and force_route) else None
         result = generate_run(self._route, self._routeClosed, self.runKiloMeter * 1000,
-                              int(self.start_timestamp), pace, self.isPublic, seed=self.seed)
+                              int(self.start_timestamp), pace, self.isPublic, seed=self.seed,
+                              force_checkpoints=force_points)
         geoData, stepList, sumDistance = result['geoData'], result['stepList'], result['sumDistance']
 
         # 提前校验必打点：没经过就不要等整段跑完再被服务端打回

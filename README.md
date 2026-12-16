@@ -75,12 +75,13 @@ python3 route_map_server.py
 - 在“学校打卡点”里选择账号、跑步类型，点“获取/刷新打卡点”；起点取第 1 个已画路线点，没有画点时用地图中心；
 - **接口返回多少打卡点就全部显示多少**，不做隐藏或按进度猜测。再次刷新时，新返回的打卡点会合并进地图，已有的保留；
 - 可以勾选“自动刷新(10秒)”；勾选后每 10 秒重新获取一次，新出现的打卡点会立即画到地图上；
+- 正式跑步时，运行程序每 `TSN_CHECKPOINT_POLL_SEC` 秒（默认 20 秒）重新拉取打卡点，合并新点并写入 `routes/live_checkpoints.json`；地图页每 3 秒读取一次该文件，把运行中新出现的点自动画到地图上（需要账号和跑步类型一致）；
 - 未到达的打卡点显示橙色，路线进入 `okRadius`（缺失时默认 50m）后变绿；保存前会提示还有多少个打卡点没被路线经过；
 - 如果学校接口没有返回打卡点，或者起点不在校区、token 失效，页面会提示原因；重新授权后点“刷新账号”。
 
 > 打卡点列表来自 `exerciseSetting`（公版）或 `getSportSetting`（私版），`campusList` 会按账号的 campusId 选校区。实际跑步时仍按服务端返回的完整 `pointList` 做校验与上传。
 >
-> **绕过打卡检查**：默认开启 `TSN_BYPASS_CHECKPOINTS=1`。如果路线没有经过全部打卡点，上传时会像原仓库一样把全部打卡点均匀分配时间补进 `okPointList`，不再因为必打点缺失提前中止。设为 `0` 可恢复严格校验。
+> **绕过打卡检查**：默认开启 `TSN_BYPASS_CHECKPOINTS=1`。路线没有经过全部打卡点时，会先自动把缺失打卡点插入轨迹（`TSN_FORCE_CHECKPOINT_ROUTE=1`，默认开启），让生成的轨迹真正经过这些点；若目标距离过短等仍导致漏点，再像原仓库一样把全部打卡点均匀分配时间补进 `okPointList`，并且不再因为必打点缺失提前中止。`TSN_BYPASS_CHECKPOINTS=0` 可恢复严格校验。
 
 ### 2. 生成并校验轨迹
 
@@ -145,11 +146,13 @@ cd ~/Foray_project/tishineng-run-sim
 | `TSN_ROUTE_FILE` | 指定 GPX/JSON 路线 |
 | `TSN_START_LAT` / `TSN_START_LON` | 自动生成环路的起点 |
 | `TSN_PACE_SEC_PER_KM` | 目标配速（秒/公里） |
-| `TSN_DEVICE_BRAND` / `TSN_DEVICE_MODEL` / `TSN_OS_VERSION` / `TSN_ABI_LIST` | 覆盖设备画像（默认品牌 OPPO；服务端比对设备时请填真机型号和系统版本） |
+| `TSN_DEVICE_BRAND` / `TSN_DEVICE_MODEL` / `TSN_OS_VERSION` / `TSN_ABI_LIST` | 覆盖设备画像（默认品牌 OPPO；也可复制 `device_profile.example.json` 为 `device_profile.json` 填写真机型号和系统版本） |
 | `TSN_FACE_SOURCE` | 默认 `live` 使用实时抓拍；设为 `profile` 退回账号档案照 |
 | `TSN_LIVE_FACE_PORT` | 抓拍页面端口，默认 8765 |
 | `TSN_FACE_TIMEOUT` | 单次等待拍照超时秒数，默认 180 |
-| `TSN_BYPASS_CHECKPOINTS` | 默认 `1`：路线未覆盖全部打卡点时伪造补齐 `okPointList`；设为 `0` 则严格按实际经过点校验 |
+| `TSN_BYPASS_CHECKPOINTS` | 默认 `1`：路线未覆盖全部打卡点时允许自动处理并补齐 `okPointList`；设为 `0` 则严格按实际经过点校验 |
+| `TSN_FORCE_CHECKPOINT_ROUTE` | 默认 `1`：生成轨迹时自动插入未经过的打卡点；设为 `0` 关闭补绕 |
+| `TSN_CHECKPOINT_POLL_SEC` | 跑步等待期间刷新打卡点的间隔秒数，默认 20；设为 0 关闭运行中轮询 |
 | `TSN_LIVE_FACE_DIR` | 临时抓拍图片保存目录，默认 `live_faces/` |
 
 ## 目录结构
@@ -202,8 +205,7 @@ python3 validate_run_json.py tsn_run_drawn.json
 - 私版人脸接口尚未接入跑步流程；
 - 学校自定义的 `limitSpeed`、`limitStride`、`limitStepFrequency`、`isSequencePoint` 阈值语义尚未逐校确认；
 - 自动闭合环路不保证落在学校地理围栏内或经过学校检查点，正式上传前建议用鼠标把路线画到检查点附近；
-- `okPointList` 绕过补齐只解决“只校验打卡列表”的情况；服务端若按轨迹几何逐点复核，伪造的打卡点仍可能被拒。
-- `okPointList` 绕过补齐只解决“只校验打卡列表”的情况；服务端若按轨迹几何逐点复核，伪造的打卡点仍可能被拒。
+- 默认会先自动补绕打卡点进入轨迹，再在必要时伪造 `okPointList`；如果目标距离比调整后的路线短、打卡点在截断部分之后，轨迹几何仍可能对不上，正式测试时把距离设够或关闭截断。
 
 详细原因与处理记录见 [RUN_TRACK_README.md](<RUN_TRACK_README.md>)。
 

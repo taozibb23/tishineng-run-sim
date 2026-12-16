@@ -189,6 +189,60 @@ class DensePath:
         _, _, se, _ = self.position(s)
         return min(se, self.total - se)
 
+    def force_through(self, checkpoints, default_radius=50.0):
+        """把未覆盖的打卡点直接插进密采样路径（平滑之后仍然经过点位）。"""
+        if not checkpoints or not self.pts:
+            return 0
+        pts = list(self.pts)
+        end_limit = len(pts) - 1 if self.closed else len(pts)
+        cursor = 0
+        adjusted = 0
+        for p in checkpoints:
+            if not isinstance(p, dict):
+                continue
+            try:
+                lat = float(p.get("latitude"))
+                lon = float(p.get("longitude"))
+            except (TypeError, ValueError):
+                continue
+            try:
+                radius = float(p.get("okRadius")) if p.get("okRadius") not in (None, "") else default_radius
+            except (TypeError, ValueError):
+                radius = default_radius
+            if radius <= 0:
+                radius = default_radius
+            x = (lon - self.lon0) * self.lon_scale
+            y = (lat - self.lat0) * M_PER_DEG_LAT
+            best_idx = None
+            best_dist = None
+            hit_idx = None
+            for i in range(cursor, end_limit):
+                d = math.hypot(pts[i][0] - x, pts[i][1] - y)
+                if best_dist is None or d < best_dist:
+                    best_dist = d
+                    best_idx = i
+                if d <= radius:
+                    hit_idx = i
+                    break
+            if hit_idx is not None:
+                cursor = hit_idx + 1
+                continue
+            insert_at = end_limit if best_idx is None else min(end_limit, best_idx + 1)
+            pts.insert(insert_at, (x, y))
+            end_limit += 1
+            cursor = insert_at + 1
+            adjusted += 1
+        if adjusted:
+            if self.closed:
+                pts[-1] = pts[0]
+            self.pts = pts
+            cum = [0.0]
+            for i in range(1, len(pts)):
+                cum.append(cum[-1] + _dist(pts[i - 1], pts[i]))
+            self.cum = cum
+            self.total = cum[-1]
+        return adjusted
+
     def to_lonlat(self, x, y):
         lat = self.lat0 + y / M_PER_DEG_LAT
         lon = self.lon0 + x / self.lon_scale
@@ -238,6 +292,48 @@ def load_route_file(path):
         raise ValueError("GPX 中没有足够的轨迹点")
     closed = haversine(pts[0][1], pts[0][0], pts[-1][1], pts[-1][0]) < 30.0
     return pts, closed
+
+
+def route_via_checkpoints(route, closed, points, default_radius=50.0):
+    """在路线中按顺序补入未覆盖的打卡点，返回 (新路线, 补入数量)。"""
+    pts = [(float(lon), float(lat)) for lon, lat in route]
+    if not pts:
+        return pts, 0
+    adjusted = 0
+    cursor = 0
+    for p in points or []:
+        if not isinstance(p, dict):
+            continue
+        try:
+            lat = float(p.get("latitude"))
+            lon = float(p.get("longitude"))
+        except (KeyError, TypeError, ValueError):
+            continue
+        try:
+            radius = float(p.get("okRadius")) if p.get("okRadius") not in (None, "") else default_radius
+        except (TypeError, ValueError):
+            radius = default_radius
+        if radius <= 0:
+            radius = default_radius
+        best_idx = None
+        best_dist = None
+        hit_idx = None
+        for i in range(cursor, len(pts)):
+            d = haversine(pts[i][1], pts[i][0], lat, lon)
+            if best_dist is None or d < best_dist:
+                best_dist = d
+                best_idx = i
+            if d <= radius:
+                hit_idx = i
+                break
+        if hit_idx is not None:
+            cursor = hit_idx + 1
+            continue
+        insert_at = len(pts) if best_idx is None else min(len(pts), best_idx + 1)
+        pts.insert(insert_at, (lon, lat))
+        cursor = insert_at + 1
+        adjusted += 1
+    return pts, adjusted
 
 
 def load_route_meta(path):
@@ -341,7 +437,7 @@ def _kmh(v):
 
 
 def _generate_run_core(route, closed, target_distance_m, start_timestamp_ms, pace_s_per_km,
-                       is_public=True, seed=None, lat_noise_m=1.25):
+                       is_public=True, seed=None, lat_noise_m=1.25, force_checkpoints=None):
     """内层：按给定路径弧长目标生成，返回结果（sumDistance 为 GPS 折线距离）。
 
     route: [(lon,lat), ...]；closed: 是否闭合；target_distance_m: 目标米数；
@@ -350,6 +446,8 @@ def _generate_run_core(route, closed, target_distance_m, start_timestamp_ms, pac
     """
     rng = random.Random(seed)
     path = DensePath(route, closed)
+    if force_checkpoints:
+        path.force_through(force_checkpoints)
     target = float(target_distance_m)
     target_time = target * float(pace_s_per_km) / 1000.0
     if target <= 0 or target_time <= 0:
@@ -495,7 +593,7 @@ def _generate_run_core(route, closed, target_distance_m, start_timestamp_ms, pac
 
 
 def generate_run(route, closed, target_distance_m, start_timestamp_ms, pace_s_per_km,
-                 is_public=True, seed=None, lat_noise_m=1.25):
+                 is_public=True, seed=None, lat_noise_m=1.25, force_checkpoints=None):
     """生成一次跑步的完整点位数据；迭代使 GPS 折线距离与要求距离一致。"""
     requested = float(target_distance_m)
     if seed is None:
@@ -507,7 +605,7 @@ def generate_run(route, closed, target_distance_m, start_timestamp_ms, pace_s_pe
         # 用等价的 pace 让内层总时长严格保持 target_time
         inner_pace = target_time * 1000.0 / path_target
         res = _generate_run_core(route, closed, path_target, start_timestamp_ms, inner_pace,
-                                 is_public, seed, lat_noise_m)
+                                 is_public, seed, lat_noise_m, force_checkpoints=force_checkpoints)
         chord = res["sumDistance"]
         if abs(chord - requested) <= max(0.3, requested * 0.001):
             break

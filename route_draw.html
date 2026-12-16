@@ -345,14 +345,7 @@ async function fetchCheckpoints(manual = true) {
     const data = await res.json();
     if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
     const incoming = data.points || [];
-    const merged = checkpoints.slice();
-    let added = 0;
-    incoming.forEach(cp => {
-      const k = cpKey(cp);
-      const idx = merged.findIndex(x => cpKey(x) === k);
-      if (idx >= 0) merged[idx] = cp; else { merged.push(cp); added++; }
-    });
-    checkpoints = merged;
+    const added = mergeIncomingCheckpoints(incoming);
     let notice = '';
     if (added > 0) notice += '新增 ' + added + ' 个打卡点；';
     if (data.totalRange) notice += '学校最低距离 ' + data.totalRange + ' km；';
@@ -375,6 +368,40 @@ async function fetchCheckpoints(manual = true) {
     }
   } finally {
     cpFetching = false;
+  }
+}
+
+function mergeIncomingCheckpoints(incoming) {
+  let added = 0;
+  const merged = checkpoints.slice();
+  (incoming || []).forEach(cp => {
+    const k = cpKey(cp);
+    const idx = merged.findIndex(x => cpKey(x) === k);
+    if (idx >= 0) merged[idx] = cp; else { merged.push(cp); added++; }
+  });
+  checkpoints = merged;
+  return added;
+}
+
+async function pollLiveCheckpoints() {
+  if (!$accountSelect.value) return;
+  try {
+    const res = await fetch('/routes/live_checkpoints.json?ts=' + Date.now(), { cache: 'no-store' });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (data.timestamp && Date.now() - Number(data.timestamp) > 30 * 60 * 1000) return;
+    if (String(data.account_id) !== String($accountSelect.value)) return;
+    if (Number(data.run_type) !== Number($runTypeSel.value)) return;
+    const incoming = data.points || [];
+    if (!incoming.length) return;
+    const added = mergeIncomingCheckpoints(incoming);
+    if (added > 0) {
+      cpNotice = '运行程序刷新到新增 ' + added + ' 个打卡点；';
+      fitCheckpointView();
+      redraw();
+    }
+  } catch (e) {
+    // 运行程序还没写实时文件时忽略
   }
 }
 
@@ -565,6 +592,7 @@ $cpAuto.addEventListener('change', updateAutoRefresh);
 
 redraw();
 loadAccounts();
+setInterval(pollLiveCheckpoints, 3000);
 </script>
 </body>
 </html>
