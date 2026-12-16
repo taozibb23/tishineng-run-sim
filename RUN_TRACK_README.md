@@ -16,9 +16,10 @@
 | 起点抖动只用在 getSetting/人脸、轨迹用未抖动起点 | 删除随机起点抖动；getSetting、起始人脸、轨迹首点都基于同一条路线起点 |
 | 起始人脸时间早于轨迹开始时间 | start_timestamp 按当前时间重新推算（有脸 4–7s 后开始，无脸 1.5–3s 后）；起始人脸在开跑前约 1.8s 上传 |
 | 中途人脸永远为空 | 按配置的中间位置从生成轨迹取真实经过点的时间和坐标，到点上传 type=2 |
+| 人脸复用账号档案照 | 新增 `live_face.py`：跑步期间启动本地抓拍页，开始/中途/结束人脸由手机或电脑摄像头现场拍摄并回传；`TSN_FACE_SOURCE=profile` 才回退档案照 |
 | okPointList 按总时长均分值、无条件全部打卡 | 按轨迹实际首次进入 `okRadius` 的顺序生成；未经过的检查点不虚报；必打点缺失时提前报错，不白等整段跑完 |
 | 公版人脸 multipart 声明 `image/png` 但内容是 JPEG | 改成 `image/jpeg`；私版同样修正文件名和 MIME |
-| 私版参数固定 `"version": "13"` | 与设备配置的 Android 版本一致（默认 16），可用环境变量覆盖设备画像 |
+| 私版参数固定 `"version": "13"` | 与设备配置的 Android 版本一致；设备画像默认 OPPO（型号占位 `OPPO`、Android 14），可用环境变量覆盖为真机型号/版本 |
 | 历史轨迹爬取菜单仍在 | 菜单第 4 项停用，只保留自动生成/GPX 两种轨迹来源 |
 
 ## 使用方法
@@ -63,8 +64,18 @@ python3 TiShiNengRunning/main.py
 TSN_ROUTE_FILE=/path/route.gpx
 TSN_START_LAT=31.2304 TSN_START_LON=121.4737
 TSN_PACE_SEC_PER_KM=360
-TSN_DEVICE_BRAND=Xiaomi TSN_DEVICE_MODEL=25042PN24C TSN_OS_VERSION=16
+TSN_FACE_SOURCE=live TSN_LIVE_FACE_PORT=8765 TSN_FACE_TIMEOUT=180
+TSN_DEVICE_BRAND=OPPO TSN_DEVICE_MODEL=你的真机型号 TSN_OS_VERSION=14
 ```
+
+### 4. 实时人脸抓拍
+
+正式流程确认开始后，终端会打印形如 `http://192.168.x.x:8765/` 的地址：
+
+- 电脑本机打开 `http://127.0.0.1:8765/`，有摄像头时页面直接显示实时预览；
+- 手机与电脑在同一局域网时打开打印的局域网地址，普通 HTTP 下页面提供“打开摄像头拍照”按钮调用手机相机；
+- 页面保持打开：开始/中途/结束人脸校验会自动变为绿色提示，点击拍摄即回传；开始人脸未拍完时程序会等拍完后再定跑步开始时间；
+- 中途人脸提前约 20 秒提示，单次默认等待 180 秒；`TSN_FACE_SOURCE=profile` 可切回档案照方式。
 
 ## 本地校验（不联网、不上传）
 
@@ -87,7 +98,8 @@ python3 validate_run_json.py tsn_run_drawn.json
 
 ## 仍然存在的检测面（需要设备/网络层解决）
 
-- 人脸仍来自账号档案照，并做像素微调/JPEG 重编码；服务端若做活体检测、人脸图与档案照感知哈希比对，会识别为复用照片。仓库的私版人脸接口仍未接入跑步流程。
+- 实时抓拍默认使用摄像头单张照片，能避免“复用档案照”；但服务端若要求眨眼/转头/读数等动作活体，单张照片仍可能不通过。`TSN_FACE_SOURCE=profile` 会回到档案照复用。仓库的私版人脸接口仍未接入跑步流程。
+- 设备画像默认品牌 OPPO，型号 `OPPO` 只是占位；服务端要是和账号历史记录的设备型号比对，请用 `TSN_DEVICE_MODEL`、`TSN_OS_VERSION` 填成真机值。
 - 公版环境字段 `d/f/m/h=0` 与 `environment.oppo` 仍是客户端写死的自证数据；服务端若校验真实设备安全 SDK 的签名/证明，这里对不上。
 - Python httpx 的 TLS 指纹、HTTP 版本、请求头顺序与 OkHttp 不同；网络出口也不是手机蜂窝/WiFi。强风控的服务端可能在接入层识别。
 - 不同学校的 `limitSpeed`、`limitStride`、`limitStepFrequency`、`isSequencePoint` 语义未完全确认；当前只保证物理量级合理，没有按每个学校阈值硬约束。

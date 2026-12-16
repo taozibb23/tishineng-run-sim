@@ -39,7 +39,8 @@
 - 按上传坐标重算距离，目标距离与折线距离一致；
 - 检查点按轨迹实际进入半径的时间生成；
 - 公版起点设置、起始人脸与轨迹首点坐标保持一致；
-- 提供本地校验脚本，生成后可直接检查结果。
+- 提供本地校验脚本，生成后可直接检查结果；
+- 公版人脸上传默认使用实时抓拍页面：开始/中途/结束人脸校验都在手机或电脑浏览器里现拍一张；设置 `TSN_FACE_SOURCE=profile` 才退回档案照。
 
 ## 快速开始
 
@@ -81,6 +82,12 @@ python3 TiShiNengRunning/main.py
 - 轨迹来源：自动生成（输入起点经纬度）或导入 GPX；
 - 目标配速：例如 `6:00`，留空则在 5:30–6:30/km 内随机。
 
+确认开始后，终端会打印实时人脸抓拍地址（形如 `http://192.168.x.x:8765/`）：
+
+- 电脑本机用 `http://127.0.0.1:8765/`，浏览器有摄像头权限时显示实时预览；
+- 手机和电脑在同一局域网时，用打印出的局域网地址打开，点击“打开摄像头拍照”会调用手机相机；
+- 保持该页面打开，开始、中途、结束人脸校验时会自动提示“请拍摄”；中途人脸约提前 20 秒提示。
+
 可选环境变量：
 
 | 变量 | 作用 |
@@ -88,7 +95,11 @@ python3 TiShiNengRunning/main.py
 | `TSN_ROUTE_FILE` | 指定 GPX/JSON 路线 |
 | `TSN_START_LAT` / `TSN_START_LON` | 自动生成环路的起点 |
 | `TSN_PACE_SEC_PER_KM` | 目标配速（秒/公里） |
-| `TSN_DEVICE_BRAND` / `TSN_DEVICE_MODEL` / `TSN_OS_VERSION` / `TSN_ABI_LIST` | 覆盖设备画像 |
+| `TSN_DEVICE_BRAND` / `TSN_DEVICE_MODEL` / `TSN_OS_VERSION` / `TSN_ABI_LIST` | 覆盖设备画像（默认品牌 OPPO；服务端比对设备时请填真机型号和系统版本） |
+| `TSN_FACE_SOURCE` | 默认 `live` 使用实时抓拍；设为 `profile` 退回账号档案照 |
+| `TSN_LIVE_FACE_PORT` | 抓拍页面端口，默认 8765 |
+| `TSN_FACE_TIMEOUT` | 单次等待拍照超时秒数，默认 180 |
+| `TSN_LIVE_FACE_DIR` | 临时抓拍图片保存目录，默认 `live_faces/` |
 
 ## 目录结构
 
@@ -108,6 +119,7 @@ python3 TiShiNengRunning/main.py
 └── TiShiNengRunning/            # 改造后的主程序与 SDK
     ├── main.py
     ├── realistic_track.py
+    ├── live_face.py             # 手机/电脑浏览器实时人脸抓拍
     ├── tsnRunServer.py
     └── ...
 ```
@@ -131,7 +143,8 @@ python3 validate_run_json.py tsn_run_drawn.json
 
 ## 已知限制
 
-- 人脸校验仍使用账号档案照（像素微调 + JPEG 重编码），服务端若做活体检测或与档案照做感知哈希比对，仍可识别为复用图片；
+- 实时抓拍默认使用摄像头单张照片，满足“本次拍摄、与档案照不同”的目标；若服务端要求眨眼/转头等动作活体检测，单张照片仍可能通不过。`TSN_FACE_SOURCE=profile` 模式会复用账号档案照，检测面更高；
+- 设备画像默认品牌为 OPPO、型号占位 `OPPO`、Android 14；服务端若与历史记录比对设备信息，需用环境变量把型号和系统版本覆盖为真机真实值；
 - 公版 `environment.oppo`、`d/f/m/h` 为客户端自证字段，若服务端校验真实设备证明，会出现不一致；
 - Python httpx 的 TLS/HTTP 指纹与真实 App 的 OkHttp 存在差异；
 - 私版人脸接口尚未接入跑步流程；

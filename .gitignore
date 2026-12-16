@@ -5,6 +5,7 @@ __pycache__/
 *.db
 *.sqlite3
 face_images/
+live_faces/
 logs/
 .env
 .venv/

@@ -15,6 +15,7 @@ from sqlalchemy import select, func
 
 from TiShiNengError import TiShiNengError
 from realistic_track import (DensePath, compute_ok_points, generate_auto_route, generate_run, load_route_file)
+from live_face import LiveFaceCapture
 from database import get_db
 from models import TsnAccount_Model, RunPath
 from services.tsnAccount.tsnAccountDao import getTsnAccountByid
@@ -55,6 +56,7 @@ class TsnRunServer:
         self._auto_center = None
         self.middleFacePoints = []
         self.face_status_field = 0
+        self._live_face = None
 
         self.accountModel: TsnAccount_Model | None = None
         self.tsnClient = None
@@ -245,18 +247,36 @@ class TsnRunServer:
         """
         上传人脸识别
         faceType: 1-开始 2-中间 3-结束
+
+        公版默认使用本次运行期间从手机/电脑摄像头实时抓拍的照片；
+        设置 TSN_FACE_SOURCE=profile 时退回下载档案照的方式。
         """
         if not self.isPublic:
             return
 
-        if sleep > 0:
-            await asyncio.sleep(sleep)
-
-        # 获取人脸图片数据
-        original_image = await self.getFaceImage()
-
-        # 添加随机像素点，改变文件hash值，避免重复检测
-        modified_image = self.add_random_pixels_to_image(original_image)
+        if self._live_face is not None:
+            # 中途人脸提前约 20 秒请求拍照，给用户打开相机的时间
+            if faceType == 2 and sleep > 25:
+                await asyncio.sleep(sleep - 20)
+                sleep = 20
+            due = time.time() + max(0.0, sleep)
+            req_id = self._live_face.request_face(faceType, int(due * 1000))
+            timeout = float(os.environ.get('TSN_FACE_TIMEOUT', '180'))
+            try:
+                face_path = await asyncio.get_running_loop().run_in_executor(
+                    None, self._live_face.wait_for_capture, req_id, timeout)
+            except TimeoutError:
+                raise TiShiNengError('等待摄像头人脸抓拍超时，请确认抓拍页面已打开并拍照', 200000)
+            remaining = due - time.time()
+            if remaining > 0:
+                await asyncio.sleep(remaining)
+            with open(face_path, 'rb') as f:
+                modified_image = f.read()
+        else:
+            if sleep > 0:
+                await asyncio.sleep(sleep)
+            original_image = await self.getFaceImage()
+            modified_image = self.add_random_pixels_to_image(original_image)
 
         await self.tsnClient.exerciseRunningFace(modified_image, coordinates, self.identify,
                                                  self.publicRunTypeConvert(self.logRunType), faceType)
@@ -552,6 +572,8 @@ class TsnRunServer:
             self.middleFaces.append(random.uniform(0.5, 1.2))
         face_required = bool(self.middleFaces or self.isStartFace == 1 or self.isEndFace == 1 or self.isMidwayFace == 1)
         self.face_status_field = 1 if self.isPublic else 0
+        face_source = os.environ.get('TSN_FACE_SOURCE', 'live').lower()
+        use_live_face = bool(self.isPublic and face_required and face_source != 'profile')
         self.geofence = self.exerciseSetting['geofence']
         self.pointList = self.exerciseSetting.get('list', [])
         if self.pointList == "":
@@ -578,16 +600,31 @@ class TsnRunServer:
                 self._auto_center[0], self._auto_center[1], self.runKiloMeter * 1000, seed=self.seed)
         logger.info(self.exerciseSetting)
 
+        if use_live_face:
+            self._live_face = LiveFaceCapture(
+                out_dir=os.environ.get('TSN_LIVE_FACE_DIR', 'live_faces'),
+                port=int(os.environ.get('TSN_LIVE_FACE_PORT', '8765')))
+            self._live_face.start()
+
         if self.identify is None:
             raise TiShiNengError('exerciseSetting 缺少 identify', 200000)
+        base_start = None
+        start_face_live_done = False
         if self.start_timestamp is None:
             if self.isPublic:
                 startTimeResp = await self.tsnClient.getExerciseStartTime(self.identify)
             else:
                 startTimeResp = await self.tsnClient.getRunningStartTime(self.identify)
             base_start = int(startTimeResp['startTime'])
-            delay_ms = random.randint(4000, 7000) if face_required else random.randint(1500, 3000)
-            self.start_timestamp = max(base_start + 500, int(time.time() * 1000) + delay_ms)
+            if not (use_live_face and self.isStartFace == 1):
+                delay_ms = random.randint(4000, 7000) if self.isStartFace == 1 else random.randint(1500, 3000)
+                self.start_timestamp = max(base_start + 500, int(time.time() * 1000) + delay_ms)
+        if use_live_face and self.isStartFace == 1:
+            logger.info('开始人脸识别（实时摄像头）')
+            await self.uploadFace(coordinates=f"{start_lat},{start_lon}", faceType=1)
+            start_face_live_done = True
+            if self.start_timestamp is None:
+                self.start_timestamp = max(base_start + 500, int(time.time() * 1000) + random.randint(1500, 2500))
 
         pace = self.paceSecPerKm
         if pace is None:
@@ -624,7 +661,7 @@ class TsnRunServer:
         self.middleFacePoints = self._build_middle_face_points(geoData, sumDistance)
         first_lat, first_lon = self._point_latlon(geoData[0], self.isPublic)
         self.startLatitude, self.startLongitude = first_lat, first_lon
-        if self.isStartFace == 1 and self.isPublic:
+        if self.isStartFace == 1 and self.isPublic and not start_face_live_done:
             logger.info('开始人脸识别')
             wait_s = (int(self.start_timestamp) - 1800) / 1000.0 - time.time()
             if wait_s > 0:
@@ -634,4 +671,9 @@ class TsnRunServer:
 
     async def startRunHandle(self):
         logger.info("开始运行")
-        await self.startRun()
+        try:
+            await self.startRun()
+        finally:
+            if getattr(self, '_live_face', None) is not None:
+                self._live_face.stop()
+                self._live_face = None
