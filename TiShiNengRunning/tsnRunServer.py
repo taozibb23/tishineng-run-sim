@@ -700,7 +700,8 @@ class TsnRunServer:
             if campusId in campusIdPointDict:
                 self.pointList = campusIdPointDict[campusId]
             else:
-                self.pointList = campusIdPointDict[random.choice(list(campusIdPointDict.keys()))]
+                campus_key = sorted(campusIdPointDict.keys(), key=str)[0]
+                self.pointList = campusIdPointDict[campus_key]
 
         logger.info(f'pointList:{self.pointList}')
         self.needRunKm = self.exerciseSetting['totalRange']
