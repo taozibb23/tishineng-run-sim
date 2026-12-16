@@ -659,6 +659,44 @@ def compute_ok_points(track, point_list, is_public=True, default_radius=50.0):
     return hits
 
 
+def find_checkpoint_hits(track, point_list, is_public=True, default_radius=50.0):
+    """按顺序返回轨迹实际经过的打卡点（带 track_index 和真实时间戳）。"""
+    hits = []
+    cursor = 0
+    for p_idx, p in enumerate(point_list or []):
+        if not isinstance(p, dict) or "latitude" not in p or "longitude" not in p:
+            continue
+        try:
+            plat = float(p["latitude"])
+            plon = float(p["longitude"])
+            radius = float(p.get("okRadius", default_radius) or default_radius)
+        except (TypeError, ValueError):
+            continue
+        found = -1
+        for j in range(cursor, len(track)):
+            q = track[j]
+            if is_public:
+                qlat, qlon = q["a"], q["o"]
+            else:
+                qlat, qlon = q["latitude"], q["longitude"]
+            if haversine(plat, plon, qlat, qlon) <= radius:
+                found = j
+                break
+        if found < 0:
+            continue
+        q = track[found]
+        ts = q["t"] if is_public else q["time"]
+        hits.append({
+            "point_index": p_idx,
+            "track_index": found,
+            "timestamp": int(ts),
+            "latitude": qlat,
+            "longitude": qlon,
+        })
+        cursor = found + 1
+    return hits
+
+
 def build_ok_points_for_upload(track, point_list, is_public=True, default_radius=50.0, bypass=True):
     """上传用 okPointList。
 

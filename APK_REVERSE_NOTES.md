@@ -91,6 +91,7 @@ App 字符串里仍有旧的 `appSecret`（e816…）和公版 `appId`（c929…
 
 - 接口：`app/exerciseSettingV2`、`app/syscampus/getCampusList`
 - 字段：`userPassPointList`、`transformPointList`、`pointList`、`okPointList`、`passLatLngList`、`isSequencePoint`、`middleFaces`、`faceCheckingDistance`、`faceDetectCount`、`faceOutIndex`
+- 真机用户观察：中途人脸是在跑到打卡点时才弹出；模拟器已相应把中途人脸时间点绑定到实际打卡点命中时间
 - 本地表 `runDb` / `sports` 包含：
   - `latLngList`、`stepList`、`passLatLngList`、`points`
   - `distance`、`gpsDistance`

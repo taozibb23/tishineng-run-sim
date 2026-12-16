@@ -14,7 +14,7 @@ from loguru import logger
 from sqlalchemy import select, func
 
 from TiShiNengError import TiShiNengError
-from realistic_track import (DensePath, build_ok_points_for_upload, compute_ok_points, generate_auto_route, generate_run, load_route_file)
+from realistic_track import (DensePath, build_ok_points_for_upload, compute_ok_points, find_checkpoint_hits, generate_auto_route, generate_run, load_route_file)
 from live_face import LiveFaceCapture
 from checkpoint_utils import extract_setting_points, normalize_checkpoints
 from database import get_db
@@ -413,7 +413,7 @@ class TsnRunServer:
         return float(point['latitude']), float(point['longitude'])
 
     def _build_middle_face_points(self, geo, sum_distance):
-        """根据配置的中途人脸位置，取轨迹上真实经过点的时间与坐标。"""
+        """中途人脸与打卡点对齐：优先在轨迹实际经过的打卡点触发人脸。"""
         if not self.middleFaces or self.isMidwayFace != 1:
             return []
         cum = []
@@ -423,6 +423,12 @@ class TsnRunServer:
             cum.append(total)
         if total <= 0:
             total = float(sum_distance)
+        hits = find_checkpoint_hits(geo, self.pointList, self.isPublic)
+        hit_positions = []
+        for h in hits:
+            ti = h.get('track_index', -1)
+            if 0 <= ti < len(cum):
+                hit_positions.append((cum[ti], h))
         out = []
         for item in self.middleFaces:
             if isinstance(item, dict):
@@ -442,16 +448,26 @@ class TsnRunServer:
             else:
                 target = 0.95 * total
             target = max(0.10 * total, min(0.98 * total, target))
-            idx = len(geo) - 1
-            for i, c in enumerate(cum):
-                if c >= target:
-                    idx = i
-                    break
-            p = geo[idx]
+            if hit_positions:
+                _, best_hit = min(hit_positions, key=lambda x: abs(x[0] - target))
+                p = geo[best_hit['track_index']]
+            else:
+                idx = len(geo) - 1
+                for i, c in enumerate(cum):
+                    if c >= target:
+                        idx = i
+                        break
+                p = geo[idx]
             lat, lon = self._point_latlon(p, self.isPublic)
             ts = p['t'] if self.isPublic else p['time']
             out.append({'timestamp': int(ts), 'latitude': lat, 'longitude': lon})
-        return out
+        dedup = []
+        seen = set()
+        for it in out:
+            if it['timestamp'] not in seen:
+                dedup.append(it)
+                seen.add(it['timestamp'])
+        return dedup
 
     async def queryPath(self):
         resultStmt = select(RunPath).where(
