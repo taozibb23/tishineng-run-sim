@@ -11,15 +11,19 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import math
+import os
 import socket
+import sys
 import time
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 ROUTES = ROOT / "routes"
+sys.path.insert(0, str(ROOT / "TiShiNengRunning"))
 
 
 def lan_ip():
@@ -98,6 +102,133 @@ def validate_payload(data):
     }
 
 
+def _num(v):
+    try:
+        if v is None or v == "":
+            return None
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def normalize_checkpoints(raw_points):
+    """把服务端 pointList 规范成浏览器可用的点列；尽量保留原字段。"""
+    if isinstance(raw_points, str):
+        try:
+            raw_points = json.loads(raw_points)
+        except (TypeError, ValueError):
+            raw_points = []
+    if not isinstance(raw_points, list):
+        return []
+    out = []
+    for item in raw_points:
+        if not isinstance(item, dict):
+            continue
+        lat = _num(item.get("latitude", item.get("lat")))
+        lon = _num(item.get("longitude", item.get("lon")))
+        if lat is None or lon is None:
+            continue
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            continue
+        out.append({
+            "lat": lat,
+            "lon": lon,
+            "id": item.get("id"),
+            "content": item.get("content") or item.get("name") or "",
+            "sort": item.get("sort"),
+            "okRadius": _num(item.get("okRadius", item.get("radius"))),
+            "isMustPoint": item.get("isMustPoint"),
+        })
+    # 全部带有效 sort 时按 sort 排，否则保持接口原顺序
+    if out and all(_num(p.get("sort")) is not None for p in out):
+        out.sort(key=lambda p: _num(p.get("sort")))
+    return out
+
+
+def extract_setting_points(setting, campus_id=None):
+    """从 exerciseSetting 中取出打卡点；campusList 存在时按 campusId 选校区。"""
+    if not isinstance(setting, dict):
+        return [], None
+    points = setting.get("list", [])
+    if points == "":
+        points = []
+    chosen_campus = None
+    campus_list = setting.get("campusList")
+    if isinstance(campus_list, list) and campus_list:
+        campus_map = {}
+        for c in campus_list:
+            if isinstance(c, dict) and "id" in c:
+                campus_map[c["id"]] = c.get("point", [])
+        if campus_id in campus_map:
+            points = campus_map[campus_id]
+            chosen_campus = campus_id
+        elif campus_map:
+            chosen_campus = next(iter(campus_map))
+            points = campus_map[chosen_campus]
+    return normalize_checkpoints(points), chosen_campus
+
+
+async def _accounts_async():
+    try:
+        from database import get_db
+        from models import TsnAccount_Model
+        from sqlalchemy import select
+        from sqlalchemy.orm import selectinload
+        rows = []
+        async for db in get_db():
+            result = await db.execute(
+                select(TsnAccount_Model).options(selectinload(TsnAccount_Model.school))
+            )
+            for a in result.scalars().all():
+                rows.append({
+                    "id": a.id,
+                    "username": a.username,
+                    "school": a.school.school_name if a.school else "未知学校",
+                    "sys_type": a.school.sys_type if a.school else None,
+                })
+        return rows, None
+    except Exception as e:
+        return [], f"读取账号失败（先确认已在终端授权账号）：{e}"
+
+
+async def _checkpoints_async(account_id, run_type, latitude, longitude):
+    from database import get_db
+    from services.tsnAccount.tsnAccountDao import getTsnAccountByid
+    from tsnClient import getTsnClientById
+
+    async for db in get_db():
+        account = await getTsnAccountByid(account_id, db)
+        if account is None:
+            raise ValueError("账号不存在，请先在终端完成授权")
+        client = await getTsnClientById(account_id, db)
+        if client.isPublic():
+            run_type_map = {1: 2, 2: 1, 3: 0}  # 晨跑/阳光/自由 -> 公版 runType
+            setting = await client.getExerciseSetting(run_type_map.get(int(run_type), 0), longitude, latitude)
+        else:
+            setting = await client.getSportSetting(int(run_type))
+        campus_id = None
+        campus_list = setting.get("campusList") if isinstance(setting, dict) else None
+        if isinstance(campus_list, list) and campus_list:
+            try:
+                user_info = await client.getLoginUserInfo()
+                campus_id = user_info.get("campusId")
+            except Exception:
+                campus_id = None
+        points, chosen_campus = extract_setting_points(setting, campus_id)
+        meta = {}
+        if isinstance(setting, dict):
+            for key in ("totalRange", "identify", "geofence"):
+                if key in setting:
+                    meta[key] = setting[key]
+        return {
+            "points": points,
+            "campus_id": chosen_campus,
+            "totalRange": meta.get("totalRange"),
+            "identify": meta.get("identify"),
+            "setting_keys": sorted(setting.keys()) if isinstance(setting, dict) else [],
+        }
+
+
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(ROOT), **kwargs)
@@ -115,15 +246,21 @@ class Handler(SimpleHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        if self.path in ("/", ""):
+        path = self.path.split("?")[0]
+        if path in ("/", ""):
             self.send_response(302)
             self.send_header("Location", "/route_draw.html")
             self.end_headers()
             return
+        if path == "/api/accounts":
+            accounts, err = asyncio.run(_accounts_async())
+            self._json(200, {"ok": True, "accounts": accounts, "message": err or ""})
+            return
         super().do_GET()
 
     def do_POST(self):
-        if self.path.split("?")[0] != "/api/save_route":
+        path = self.path.split("?")[0]
+        if path not in ("/api/save_route", "/api/checkpoints"):
             self._json(404, {"ok": False, "error": "not found"})
             return
         try:
@@ -136,8 +273,34 @@ class Handler(SimpleHTTPRequestHandler):
         try:
             raw = self.rfile.read(length)
             data = json.loads(raw.decode("utf-8"))
-            payload = validate_payload(data)
         except (ValueError, json.JSONDecodeError) as e:
+            self._json(400, {"ok": False, "error": "JSON 格式错误：%s" % e})
+            return
+
+        if path == "/api/checkpoints":
+            try:
+                account_id = int(data.get("account_id"))
+                run_type = int(data.get("run_type", 3))
+                latitude = float(data.get("latitude"))
+                longitude = float(data.get("longitude"))
+            except (TypeError, ValueError):
+                self._json(400, {"ok": False, "error": "account_id / run_type / 经纬度格式不对"})
+                return
+            if not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
+                self._json(400, {"ok": False, "error": "经纬度超出范围"})
+                return
+            try:
+                result = asyncio.run(_checkpoints_async(account_id, run_type, latitude, longitude))
+            except Exception as e:
+                self._json(400, {"ok": False, "error": str(e)})
+                return
+            result["ok"] = True
+            self._json(200, result)
+            return
+
+        try:
+            payload = validate_payload(data)
+        except ValueError as e:
             self._json(400, {"ok": False, "error": str(e)})
             return
 
@@ -172,6 +335,7 @@ def main():
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8090)
     args = ap.parse_args()
+    os.chdir(ROOT)  # 保证 SQLite tsn_data.db 与主程序在项目根目录时一致
 
     httpd = None
     chosen = args.port

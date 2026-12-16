@@ -37,6 +37,13 @@
   #status { margin-top: 10px; font-size: 13px; line-height: 1.7; color: #1769e0; white-space: pre-wrap; word-break: break-all; }
   #status.err { color: #b42318; }
   .muted { color: #6b7b90; font-size: 12px; line-height: 1.6; }
+  #cpStatus.err, #cpStatus.muted.err { color: #b42318; }
+  .cpbox { margin: 12px 0; padding: 10px; background: #fff; border: 1px solid #dce3ec; border-radius: 8px; }
+  .cpbox h2 { font-size: 14px; margin: 0 0 6px; }
+  .cprow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 0; }
+  .cprow select { flex: 1; min-width: 140px; padding: 6px 8px; border: 1px solid #c5d0dd; border-radius: 6px; font-size: 13px; background: #fff; }
+  .cprow input[type=number] { width: 58px; padding: 5px 6px; border: 1px solid #c5d0dd; border-radius: 6px; font-size: 13px; }
+  .cprow label { font-size: 12px; color: #405066; display: inline-flex; align-items: center; gap: 4px; }
   @media (max-width: 760px) {
     body { flex-direction: column; }
     #panel { width: 100%; height: auto; max-height: 52%; border-right: 0; border-bottom: 1px solid #dce3ec; }
@@ -48,8 +55,8 @@
 <div id="panel">
   <h1>跑步路线绘制</h1>
   <div class="steps">
-    ① 搜索或拖动到学校 → ② 在地图上点击拐点描绘路线 → ③ 勾选是否闭合 →
-    ④ 填目标距离和配速 → ⑤「保存到项目」→ ⑥ 终端 <code>./start.sh</code> 开始跑步，轨迹来源选 2。
+    ① 搜索或拖动到学校 → ②（可选）获取学校打卡点 → ③ 在地图上点击拐点描绘路线，新打卡点会按进度出现 →
+    ④ 勾选是否闭合，填目标距离和配速 → ⑤「保存到项目」→ ⑥ 终端 <code>./start.sh</code> 开始跑步，轨迹来源选 2。
   </div>
 
   <div class="search">
@@ -58,6 +65,30 @@
     <button id="locate" title="浏览器定位">定位我</button>
   </div>
   <div id="results"></div>
+
+  <div class="cpbox">
+    <h2>学校打卡点</h2>
+    <div class="cprow">
+      <select id="accountSelect"><option value="">读取账号中...</option></select>
+      <button id="reloadAccounts">刷新账号</button>
+    </div>
+    <div class="cprow">
+      <select id="runTypeSel">
+        <option value="3">自由跑</option>
+        <option value="2">阳光跑</option>
+        <option value="1">晨跑</option>
+      </select>
+      <button id="fetchCp" class="primary">获取打卡点</button>
+    </div>
+    <div class="cprow">
+      <label>初始显示 <input id="cpInitial" type="number" min="1" max="50" value="1"></label>
+      <label>每次新增 <input id="cpBatch" type="number" min="1" max="50" value="2"></label>
+      <button id="cpNext">下一组</button>
+      <button id="cpAll">全部显示</button>
+      <button id="cpReset">重置进度</button>
+    </div>
+    <div id="cpStatus" class="muted">先获取打卡点；未授权账号时先在终端 ./start.sh → 2 授权账号。</div>
+  </div>
 
   <div class="field">
     <label for="distance">目标距离（公里）</label>
@@ -106,10 +137,15 @@ L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
 let pts = [];               // [lat, lng]
 let polyline = null;
 const markerGroup = L.layerGroup().addTo(map);
+let checkpoints = [];
+let cpRevealCount = 0;
+const cpLayer = L.layerGroup().addTo(map);
 
 const $ = (id) => document.getElementById(id);
 const $query = $('query'), $results = $('results'), $distance = $('distance'), $pace = $('pace');
 const $closed = $('closed'), $note = $('note'), $status = $('status');
+const $accountSelect = $('accountSelect'), $runTypeSel = $('runTypeSel');
+const $cpInitial = $('cpInitial'), $cpBatch = $('cpBatch'), $cpStatus = $('cpStatus');
 
 function hav(a, b) {
   const R = 6371000, p1 = a[0] * Math.PI / 180, p2 = b[0] * Math.PI / 180;
@@ -183,6 +219,164 @@ function payloadForSave() {
   };
 }
 
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function revealBatchSize() {
+  return Math.max(1, parseInt($cpBatch.value, 10) || 2);
+}
+
+function segDistM(lat, lon, a, b) {
+  const cos = Math.cos(lat * Math.PI / 180);
+  const kx = 111320 * cos, ky = 110540;
+  const ax = (a[1] - lon) * kx, ay = (a[0] - lat) * ky;
+  const bx = (b[1] - lon) * kx, by = (b[0] - lat) * ky;
+  const dx = bx - ax, dy = by - ay;
+  const l2 = dx * dx + dy * dy;
+  let t = 0;
+  if (l2 > 0) t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / l2));
+  return Math.hypot(ax + t * dx, ay + t * dy);
+}
+
+function routeHitsCheckpoint(cp) {
+  if (!pts.length) return false;
+  const radius = Number(cp.okRadius) > 0 ? Number(cp.okRadius) : 50;
+  if (pts.length === 1) return hav(pts[0], [cp.lat, cp.lon]) <= radius;
+  for (let i = 1; i < pts.length; i++) {
+    if (segDistM(cp.lat, cp.lon, pts[i - 1], pts[i]) <= radius) return true;
+  }
+  if ($closed.checked && pts.length > 2) {
+    if (segDistM(cp.lat, cp.lon, pts[pts.length - 1], pts[0]) <= radius) return true;
+  }
+  return false;
+}
+
+function updateCheckpointReveal() {
+  if (!checkpoints.length) return;
+  let guard = 0;
+  while (cpRevealCount > 0 && cpRevealCount < checkpoints.length && guard++ < 200) {
+    const shown = checkpoints.slice(0, cpRevealCount);
+    if (!shown.every(cp => routeHitsCheckpoint(cp))) break;
+    cpRevealCount = Math.min(checkpoints.length, cpRevealCount + revealBatchSize());
+  }
+}
+
+function renderCheckpoints() {
+  cpLayer.clearLayers();
+  if (!checkpoints.length) return;
+  let shownHits = 0;
+  const nShow = Math.min(cpRevealCount, checkpoints.length);
+  for (let i = 0; i < nShow; i++) {
+    const cp = checkpoints[i];
+    const hit = routeHitsCheckpoint(cp);
+    if (hit) shownHits++;
+    const radius = Number(cp.okRadius) > 0 ? Number(cp.okRadius) : 50;
+    const color = hit ? '#1f9d55' : '#d9480f';
+    L.circle([cp.lat, cp.lon], {
+      radius: radius, color: color, weight: 1, opacity: 0.55,
+      fillColor: color, fillOpacity: 0.06, interactive: false
+    }).addTo(cpLayer);
+    const m = L.circleMarker([cp.lat, cp.lon], {
+      radius: 8, color: '#ffffff', weight: 2, fillColor: color, fillOpacity: 1,
+      bubblingMouseEvents: false
+    }).addTo(cpLayer);
+    m.bindTooltip('打卡点 ' + (i + 1) + (cp.content ? '：' + cp.content : '') +
+      '（' + (hit ? '已到达' : '未到达') + '，半径 ' + radius + 'm）', { permanent: false });
+    m.on('click', (ev) => { if (ev.originalEvent) L.DomEvent.stopPropagation(ev.originalEvent); });
+  }
+  let text = '已显示 ' + nShow + '/' + checkpoints.length + ' 个打卡点';
+  if (nShow > 0) text += '，当前已到达 ' + shownHits + '/' + nShow;
+  if (nShow < checkpoints.length && shownHits === nShow) {
+    text += '；下一组会在当前这组全部到达后出现，也可点“下一组”/“全部显示”';
+  } else if (nShow < checkpoints.length) {
+    text += '；沿路线走到当前显示的打卡点后会自动出现下一组';
+  } else {
+    text += '；已全部显示';
+  }
+  $cpStatus.textContent = text;
+  $cpStatus.className = 'muted';
+}
+
+function fitCheckpointView() {
+  const latlngs = checkpoints.map(cp => [cp.lat, cp.lon]);
+  pts.forEach(p => latlngs.push([p[0], p[1]]));
+  if (latlngs.length === 1) map.setView(latlngs[0], 17);
+  else if (latlngs.length > 1) map.fitBounds(L.latLngBounds(latlngs).pad(0.25), { maxZoom: 17 });
+}
+
+async function loadAccounts() {
+  $accountSelect.innerHTML = '<option value="">读取账号中...</option>';
+  try {
+    const res = await fetch('/api/accounts', { cache: 'no-store' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    const accounts = data.accounts || [];
+    if (!accounts.length) {
+      $accountSelect.innerHTML = '<option value="">没有已授权账号</option>';
+      $cpStatus.textContent = data.message || '还没有授权账号：先在终端 ./start.sh → 2 授权账号，再点刷新账号。';
+      $cpStatus.className = 'muted err';
+      return;
+    }
+    $accountSelect.innerHTML = accounts.map(a =>
+      '<option value="' + a.id + '">' + esc(a.username) + ' - ' + esc(a.school) + '</option>').join('');
+    if (!$cpStatus.textContent || $cpStatus.textContent.indexOf('授权账号') >= 0) {
+      $cpStatus.textContent = '已读取 ' + accounts.length + ' 个账号；选择跑步类型后点“获取打卡点”。';
+      $cpStatus.className = 'muted';
+    }
+  } catch (e) {
+    $accountSelect.innerHTML = '<option value="">读取失败</option>';
+    $cpStatus.textContent = '读取账号失败（请用 route_map_server.py 启动本页）：' + e.message;
+    $cpStatus.className = 'muted err';
+  }
+}
+
+async function fetchCheckpoints() {
+  const accountId = Number($accountSelect.value);
+  if (!accountId) {
+    $cpStatus.textContent = '没有可用账号：先在终端 ./start.sh → 2 授权账号，再点“刷新账号”。';
+    $cpStatus.className = 'muted err';
+    return;
+  }
+  let start;
+  if (pts.length) {
+    start = { lat: pts[0][0], lon: pts[0][1], src: '第1个路线点' };
+  } else {
+    const c = map.getCenter();
+    start = { lat: c.lat, lon: c.lng, src: '地图中心' };
+  }
+  $cpStatus.textContent = '正在获取打卡点（起点使用' + start.src + ' ' + start.lat.toFixed(5) + ',' + start.lon.toFixed(5) + '）...';
+  $cpStatus.className = 'muted';
+  try {
+    const res = await fetch('/api/checkpoints', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        account_id: accountId, run_type: Number($runTypeSel.value),
+        latitude: start.lat, longitude: start.lon
+      })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
+    checkpoints = data.points || [];
+    const initN = Math.max(1, parseInt($cpInitial.value, 10) || 1);
+    cpRevealCount = checkpoints.length ? Math.min(checkpoints.length, initN) : 0;
+    if (checkpoints.length) {
+      fitCheckpointView();
+      let msg = '已获取 ' + checkpoints.length + ' 个打卡点，当前先显示 ' + cpRevealCount + ' 个。';
+      if (data.totalRange) msg += ' 学校最低距离 ' + data.totalRange + ' km。';
+      $cpStatus.textContent = msg;
+      $cpStatus.className = 'muted';
+    } else {
+      $cpStatus.textContent = '接口返回了 0 个打卡点（该跑步类型可能不需要打卡，或起点不在校区范围，换个地图位置再试）。';
+      $cpStatus.className = 'muted err';
+    }
+    redraw();
+  } catch (e) {
+    $cpStatus.textContent = '获取打卡点失败：' + e.message;
+    $cpStatus.className = 'muted err';
+  }
+}
+
 function redraw() {
   if (polyline) { map.removeLayer(polyline); polyline = null; }
   const closed = $closed.checked;
@@ -226,6 +420,8 @@ function redraw() {
     hint = '在地图上点击添加拐点；点错可点击圆点删除，或按“撤销”。';
   }
   $('lengthHint').textContent = hint;
+  updateCheckpointReveal();
+  renderCheckpoints();
 }
 
 $distance.addEventListener('input', redraw);
@@ -325,6 +521,10 @@ $('downloadJson').onclick = () => {
 $('save').onclick = async () => {
   const payload = payloadForSave();
   if (!payload) return;
+  if (checkpoints.length) {
+    const unhit = checkpoints.filter(cp => !routeHitsCheckpoint(cp));
+    if (unhit.length && !confirm('还有 ' + unhit.length + ' 个打卡点未被当前路线经过（含尚未显示的）。仍然保存？')) return;
+  }
   $status.textContent = '正在保存到项目...'; $status.className = '';
   try {
     const res = await fetch('/api/save_route', {
@@ -345,7 +545,26 @@ $('pace').addEventListener('blur', () => {
   if (p) $pace.value = paceText(p);
 });
 
+$('reloadAccounts').onclick = loadAccounts;
+$('fetchCp').onclick = fetchCheckpoints;
+$('cpNext').onclick = () => {
+  if (!checkpoints.length) return;
+  cpRevealCount = Math.min(checkpoints.length, cpRevealCount + revealBatchSize());
+  redraw();
+};
+$('cpAll').onclick = () => {
+  if (!checkpoints.length) return;
+  cpRevealCount = checkpoints.length;
+  redraw();
+};
+$('cpReset').onclick = () => {
+  if (!checkpoints.length) return;
+  cpRevealCount = Math.min(checkpoints.length, Math.max(1, parseInt($cpInitial.value, 10) || 1));
+  redraw();
+};
+
 redraw();
+loadAccounts();
 </script>
 </body>
 </html>
