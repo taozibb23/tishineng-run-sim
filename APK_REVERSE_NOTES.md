@@ -121,6 +121,9 @@ App 字符串里仍有旧的 `appSecret`（e816…）和公版 `appId`（c929…
 - `middleFaces` 单位是公里；`isMidwayFace` 为 0 时也可能给出 `middleFaces`，所以是否上传中途人脸要看 `middleFaces` 列表本身。
 - `campusList` 里可能有多个校区/多组打卡点，需要按 `getLoginUserInfo.campusId` 选当前校区（`getLoginUserInfo` 在服务器繁忙时会返回 503）。
 - 人脸底片/档案照是从 `upms/basUserImage/listBasUserImageFace` 取得并加噪后上传；多份公开实现实测表明服务器会用账号本人底片做 1:1 比对。
+- 实测服务器前置了宝塔 WAF：用 httpx `files=` 生成普通 multipart（key/param 带 `multipart/form-data` part 头）会返回 HTML `from-data请求error`。改为真机格式后成功：boundary 为 `Boundary+16位大写HEX`，key/param 两个字段不带 part Content-Type，文件字段 name=file、filename=fileIOS.jpg、Content-Type=image/jpeg。
+- 使用服务器登记的本人底片加少量随机像素作为人脸图，开始人脸返回 `{"code":0,"msg":"跑步人脸识别成功！","data":true}`；配置里的 `livingFace=1` 并没有拦截这张静态底片。
+- 服务器会间歇性返回 503/`网络繁忙，请稍后再试`，以及连接超时；公版请求和上传增加了重试。每次失败的开始人脸可能消耗“今日已取消跑步”次数，测试时注意额度。
 
 ## 结论与下一步
 

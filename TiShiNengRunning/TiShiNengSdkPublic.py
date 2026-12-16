@@ -1,8 +1,12 @@
+import asyncio
 import base64
 import hashlib
 import io
 import json
+import os
 import time
+
+import httpx
 import urllib.parse
 import uuid
 from typing import Dict, Any
@@ -242,29 +246,41 @@ class TiShiNengSdkPublic:
 
     async def httpGet(self, url, params, timestamp=None):
         url = self.cloudUrl + url
-        try:
-            if timestamp is None:
-                timestamp = str(int(time.time() * 1000))
-            sign = self.getSign(params.copy(), timestamp)
-            headers = self.headers.copy()
-            headers['sign'] = sign
-            headers['Authorization'] = 'Bearer ' + self.token
-            headers['timestamp'] = timestamp
+        if timestamp is None:
+            timestamp = str(int(time.time() * 1000))
+        headers = self.headers.copy()
+        headers['sign'] = self.getSign(params.copy(), timestamp)
+        headers['Authorization'] = 'Bearer ' + self.token
+        headers['timestamp'] = timestamp
+        attempts = max(1, int(os.environ.get('TSN_HTTP_RETRY', '4')))
+        for attempt in range(attempts):
             logger.info(f"API请求: {url}, 参数: {params}")
-            resp = await self.httpClient.get(url=url, params=params, headers=headers)
+            try:
+                resp = await self.httpClient.get(url=url, params=params, headers=headers)
+            except (httpx.TimeoutException, httpx.TransportError) as e:
+                if attempt + 1 < attempts:
+                    wait = 2 + attempt
+                    logger.warning(f"请求超时/连接失败，{wait} 秒后重试（{attempt + 2}/{attempts}）: {type(e).__name__}")
+                    await asyncio.sleep(wait)
+                    continue
+                raise TiShiNengError(f'网络请求失败: {type(e).__name__}', 1)
             logger.info(f"API响应状态码: {resp.status_code}")
-            if resp.status_code == 200:
+            try:
                 resp_json = resp.json()
+            except Exception:
+                resp_json = None
+            if resp.status_code == 200 and isinstance(resp_json, dict) and resp_json.get('code') == 0:
                 logger.info(f"API响应内容: {resp_json}")
-                if resp_json['code'] == 0:
-                    return resp_json['data']
-                raise TiShiNengError(resp_json['msg'])
-            else:
-                resp_json = resp.json()
-                logger.error(resp_json)
-                raise TiShiNengError(resp_json['msg'], resp_json['code'])
-        except TiShiNengError as e:
-            raise e
+                return resp_json.get('data')
+            msg = resp_json.get('msg') if isinstance(resp_json, dict) else None
+            code = resp_json.get('code') if isinstance(resp_json, dict) else resp.status_code
+            busy = resp.status_code == 503 or (isinstance(msg, str) and '网络繁忙' in msg)
+            if busy and attempt + 1 < attempts:
+                logger.warning(f"服务器繁忙，{2 + attempt} 秒后重试（{attempt + 2}/{attempts}）: {msg or resp.status_code}")
+                await asyncio.sleep(2 + attempt)
+                continue
+            logger.error(resp_json if resp_json is not None else resp.text[:200])
+            raise TiShiNengError(msg or f'HTTP {resp.status_code}', code or 1)
 
     async def getAppid(self):
         params = {}
@@ -515,40 +531,68 @@ class TiShiNengSdkPublic:
 
     async def exerciseRunningFace(self, faceBytes: bytes, coordinates, identify, runType=1, faceType=1):
         url = self.cloudUrl + '/exercise/exerciseRunningFace/2a36d143/face'
-        timestamp = str(int(time.time() * 1000))
-
-        data = {
-            "identify": identify,
-            'type': str(faceType),
-            "runType": str(runType),
-            "coordinates": coordinates,
-            "timeStamp": timestamp,
-            "exception": "0",
-            "environment": self.getEnvData(),
-        }
-        params = self.v2BaseDict.copy()
-        params.update(data)
-        encParams = self.getFaceEncParams(params, timestamp)
-        key = encParams['key']
-        param = encParams['param']
-        sign = self.getFaceSign({'key': key, 'param': param}, timestamp)
-        headers = self.headers.copy()
-        headers['sign'] = sign
-        headers['timestamp'] = timestamp
-        headers['Authorization'] = 'Bearer ' + self.token
-        file = {
-            'key': (None, key.encode(), 'multipart/form-data; charset=utf-8'),
-            'param': (None, param.encode(), 'multipart/form-data; charset=utf-8'),
-            'file': ('file.jpg', io.BytesIO(faceBytes), 'image/jpeg'),
-        }
-        resp = await self.httpClient.post(url=url, files=file, headers=headers, timeout=30)
-        if resp.status_code == 200:
-            resp = resp.json()
-            logger.debug(resp)
-            if resp['code'] == 0:
-                return resp['data']
-            raise TiShiNengError(resp['msg'])
-        else:
-            resp = resp.json()
-            logger.error(resp)
-            raise TiShiNengError(resp['msg'], resp['code'])
+        attempts = max(1, int(os.environ.get('TSN_FACE_ATTEMPTS', '3')))
+        for attempt in range(attempts):
+            timestamp = str(int(time.time() * 1000))
+            data = {
+                "identify": identify,
+                'type': str(faceType),
+                "runType": str(runType),
+                "coordinates": coordinates,
+                "timeStamp": timestamp,
+                "exception": "0",
+                "environment": self.getEnvData(),
+            }
+            params = self.v2BaseDict.copy()
+            params.update(data)
+            encParams = self.getFaceEncParams(params, timestamp)
+            key = encParams['key']
+            param = encParams['param']
+            sign = self.getFaceSign({'key': key, 'param': param}, timestamp)
+            headers = self.headers.copy()
+            headers['sign'] = sign
+            headers['timestamp'] = timestamp
+            headers['Authorization'] = 'Bearer ' + self.token
+            boundary = 'Boundary+' + uuid.uuid4().hex[:16].upper()
+            parts = []
+            for name, value in (('key', key), ('param', param)):
+                parts.append(('--' + boundary).encode())
+                parts.append(('Content-Disposition: form-data; name="%s"' % name).encode())
+                parts.append(b'')
+                parts.append(str(value).encode('utf-8'))
+            parts.append(('--' + boundary).encode())
+            parts.append(b'Content-Disposition: form-data; name="file"; filename="fileIOS.jpg"')
+            parts.append(b'Content-Type: image/jpeg')
+            parts.append(b'')
+            parts.append(faceBytes)
+            parts.append(('--' + boundary + '--').encode())
+            parts.append(b'')
+            body = b'\r\n'.join(parts)
+            headers['Content-Type'] = 'multipart/form-data; boundary=' + boundary
+            try:
+                resp = await self.httpClient.post(url=url, content=body, headers=headers, timeout=30)
+            except (httpx.TimeoutException, httpx.TransportError) as e:
+                if attempt + 1 < attempts:
+                    logger.warning(f'人脸接口超时/连接失败，重试 {attempt + 2}/{attempts}: {type(e).__name__}')
+                    await asyncio.sleep(2 + attempt)
+                    continue
+                raise TiShiNengError(f'人脸接口连接失败: {type(e).__name__}', 1)
+            status = resp.status_code
+            logger.info(f'人脸接口 HTTP {status}: {resp.text[:300]}')
+            resp_json = None
+            try:
+                resp_json = resp.json()
+            except Exception:
+                pass
+            if status == 200 and isinstance(resp_json, dict) and resp_json.get('code') == 0:
+                return resp_json.get('data')
+            msg = resp_json.get('msg') if isinstance(resp_json, dict) else None
+            code = resp_json.get('code') if isinstance(resp_json, dict) else status
+            busy = status in (502, 503, 504) or (isinstance(msg, str) and '网络繁忙' in msg)
+            if busy and attempt + 1 < attempts:
+                logger.warning(f'人脸接口繁忙，重试 {attempt + 2}/{attempts}: {msg or status}')
+                await asyncio.sleep(2 + attempt)
+                continue
+            if resp_json is None:
+                raise TiShiNengError(f'人脸接口 HTTP {status} 返回非JSON: {resp.text[:200]}', status)
+            raise TiShiNengError(msg or f'人脸接口失败 HTTP {status}', code)
