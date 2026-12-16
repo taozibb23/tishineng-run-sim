@@ -787,19 +787,42 @@ class TsnRunServer:
                               force_checkpoints=force_points)
         geoData, stepList, sumDistance = result['geoData'], result['stepList'], result['sumDistance']
 
-        # 提前校验必打点：没经过就不要等整段跑完再被服务端打回
-        preview_ok = compute_ok_points(geoData, self.pointList, self.isPublic)
-        hit_ids = {str(i.get('id')) for i in preview_ok}
-        missing = []
-        for p in self.pointList:
-            if not isinstance(p, dict):
-                continue
-            try:
-                must = float(p.get('isMustPoint', 0) or 0) != 0.0
-            except (TypeError, ValueError):
-                must = str(p.get('isMustPoint', '')).strip().lower() in ('true', 'yes')
-            if must and str(p.get('id')) not in hit_ids:
-                missing.append(p.get('id'))
+        def _missing_must_points(points):
+            preview = compute_ok_points(points, self.pointList, self.isPublic)
+            got = {str(i.get('id')) for i in preview}
+            result_missing = []
+            for item in self.pointList:
+                if not isinstance(item, dict):
+                    continue
+                try:
+                    must = float(item.get('isMustPoint', 0) or 0) != 0.0
+                except (TypeError, ValueError):
+                    must = str(item.get('isMustPoint', '')).strip().lower() in ('true', 'yes')
+                if must and str(item.get('id')) not in got:
+                    result_missing.append(item.get('id'))
+            return result_missing
+
+        # 提前校验必打点：目标距离刚好压在 totalRange 时，追尾点可能来不及经过。
+        # 若还有合格时间余量，自动把目标距离加长一点再重排，不要靠 okPointList 硬补。
+        missing = _missing_must_points(geoData)
+        try:
+            end_q_min = int(self.exerciseSetting.get('endQualifiedTime', 0) or 0)
+        except (TypeError, ValueError):
+            end_q_min = 0
+        max_km = 5.0
+        if end_q_min > 0 and pace > 0:
+            max_km = min(max_km, (end_q_min * 60.0 / pace) * 0.99)
+        extra_tries = 0
+        while missing and force_points and extra_tries < 8 and self.runKiloMeter + 0.2 <= max_km:
+            self.runKiloMeter += 0.2
+            self.planUseTime = self.runKiloMeter * pace
+            logger.warning(f'路线未经过必打点 {missing}，目标距离调到 {self.runKiloMeter:.1f}km 后重排')
+            result = generate_run(self._route, self._routeClosed, self.runKiloMeter * 1000,
+                                  int(self.start_timestamp), pace, self.isPublic, seed=self.seed,
+                                  force_checkpoints=force_points)
+            geoData, stepList, sumDistance = result['geoData'], result['stepList'], result['sumDistance']
+            missing = _missing_must_points(geoData)
+            extra_tries += 1
         if missing:
             bypass_check = os.environ.get('TSN_BYPASS_CHECKPOINTS', '1').lower() not in ('0', 'false', 'no', 'off')
             if bypass_check:
