@@ -91,7 +91,7 @@ App 字符串里仍有旧的 `appSecret`（e816…）和公版 `appId`（c929…
 
 - 接口：`app/exerciseSettingV2`、`app/syscampus/getCampusList`
 - 字段：`userPassPointList`、`transformPointList`、`pointList`、`okPointList`、`passLatLngList`、`isSequencePoint`、`middleFaces`、`faceCheckingDistance`、`faceDetectCount`、`faceOutIndex`
-- 真机用户观察：中途人脸是在跑到打卡点时才弹出；模拟器已相应把中途人脸时间点绑定到实际打卡点命中时间
+- 真机用户观察：点开始先人脸识别；完成第一个打卡点后继续跑约 200 多米（随机）会触发第二次人脸，同时出现第二、第三个打卡点；模拟器已按“前一打卡点后 200~300m 触发中途人脸”调整（`TSN_FACE_EXTRA_MIN/MAX` 可调）
 - 本地表 `runDb` / `sports` 包含：
   - `latLngList`、`stepList`、`passLatLngList`、`points`
   - `distance`、`gpsDistance`

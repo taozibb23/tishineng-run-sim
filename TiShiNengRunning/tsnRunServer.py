@@ -413,7 +413,7 @@ class TsnRunServer:
         return float(point['latitude']), float(point['longitude'])
 
     def _build_middle_face_points(self, geo, sum_distance):
-        """中途人脸与打卡点对齐：优先在轨迹实际经过的打卡点触发人脸。"""
+        """中途人脸触发：真实 App 在完成前一个打卡点后再跑约 200~300m 触发。"""
         if not self.middleFaces or self.isMidwayFace != 1:
             return []
         cum = []
@@ -424,12 +424,15 @@ class TsnRunServer:
         if total <= 0:
             total = float(sum_distance)
         hits = find_checkpoint_hits(geo, self.pointList, self.isPublic)
-        hit_positions = []
-        for h in hits:
-            ti = h.get('track_index', -1)
-            if 0 <= ti < len(cum):
-                hit_positions.append((cum[ti], h))
+        try:
+            extra_min = float(os.environ.get('TSN_FACE_EXTRA_MIN', '200'))
+            extra_max = float(os.environ.get('TSN_FACE_EXTRA_MAX', '300'))
+        except ValueError:
+            extra_min, extra_max = 200.0, 300.0
+        if extra_max < extra_min:
+            extra_min, extra_max = extra_max, extra_min
         out = []
+        numeric_index = 0
         for item in self.middleFaces:
             if isinstance(item, dict):
                 if all(k in item for k in ('timestamp', 'latitude', 'longitude')):
@@ -441,26 +444,32 @@ class TsnRunServer:
                 val = float(item)
             except (TypeError, ValueError):
                 continue
-            if 0 < val <= 1.0:
-                target = val * total
-            elif val * 1000.0 < total:
-                target = val * 1000.0
+            if hits:
+                base_hit = hits[min(numeric_index, len(hits) - 1)]
+                base_ti = base_hit.get('track_index', 0)
+                base_dist = cum[base_ti] if 0 <= base_ti < len(cum) else 0.0
+                target = base_dist + random.uniform(extra_min, extra_max)
+                if total > 0:
+                    target = min(target, total * 0.99)
+                target = max(base_dist, target)
             else:
-                target = 0.95 * total
-            target = max(0.10 * total, min(0.98 * total, target))
-            if hit_positions:
-                _, best_hit = min(hit_positions, key=lambda x: abs(x[0] - target))
-                p = geo[best_hit['track_index']]
-            else:
-                idx = len(geo) - 1
-                for i, c in enumerate(cum):
-                    if c >= target:
-                        idx = i
-                        break
-                p = geo[idx]
+                if 0 < val <= 1.0:
+                    target = val * total
+                elif val * 1000.0 < total:
+                    target = val * 1000.0
+                else:
+                    target = 0.95 * total
+                target = max(0.10 * total, min(0.98 * total, target))
+            idx = len(geo) - 1
+            for i, c in enumerate(cum):
+                if c >= target:
+                    idx = i
+                    break
+            p = geo[idx]
             lat, lon = self._point_latlon(p, self.isPublic)
             ts = p['t'] if self.isPublic else p['time']
             out.append({'timestamp': int(ts), 'latitude': lat, 'longitude': lon})
+            numeric_index += 1
         dedup = []
         seen = set()
         for it in out:
