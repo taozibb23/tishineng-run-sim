@@ -14,7 +14,7 @@ from loguru import logger
 from sqlalchemy import select, func
 
 from TiShiNengError import TiShiNengError
-from realistic_track import (DensePath, build_ok_points_for_upload, compute_ok_points, find_checkpoint_hits, generate_auto_route, generate_run, load_route_file)
+from realistic_track import (DensePath, build_ok_points_for_upload, compute_ok_points, generate_auto_route, generate_run, load_route_file)
 from live_face import LiveFaceCapture
 from checkpoint_utils import extract_setting_points, normalize_checkpoints
 from database import get_db
@@ -413,8 +413,8 @@ class TsnRunServer:
         return float(point['latitude']), float(point['longitude'])
 
     def _build_middle_face_points(self, geo, sum_distance):
-        """中途人脸触发：真实 App 在完成前一个打卡点后再跑约 200~300m 触发。"""
-        if not self.middleFaces or self.isMidwayFace != 1:
+        """中途人脸按服务端 middleFaces 返回的公里位置触发（如 1.079 表示 1.079km 处）。"""
+        if not self.middleFaces or not geo:
             return []
         cum = []
         total = 0.0
@@ -423,16 +423,8 @@ class TsnRunServer:
             cum.append(total)
         if total <= 0:
             total = float(sum_distance)
-        hits = find_checkpoint_hits(geo, self.pointList, self.isPublic)
-        try:
-            extra_min = float(os.environ.get('TSN_FACE_EXTRA_MIN', '200'))
-            extra_max = float(os.environ.get('TSN_FACE_EXTRA_MAX', '300'))
-        except ValueError:
-            extra_min, extra_max = 200.0, 300.0
-        if extra_max < extra_min:
-            extra_min, extra_max = extra_max, extra_min
+        unit = os.environ.get('TSN_MIDFACE_UNIT', 'km').lower()
         out = []
-        numeric_index = 0
         for item in self.middleFaces:
             if isinstance(item, dict):
                 if all(k in item for k in ('timestamp', 'latitude', 'longitude')):
@@ -444,22 +436,11 @@ class TsnRunServer:
                 val = float(item)
             except (TypeError, ValueError):
                 continue
-            if hits:
-                base_hit = hits[min(numeric_index, len(hits) - 1)]
-                base_ti = base_hit.get('track_index', 0)
-                base_dist = cum[base_ti] if 0 <= base_ti < len(cum) else 0.0
-                target = base_dist + random.uniform(extra_min, extra_max)
-                if total > 0:
-                    target = min(target, total * 0.99)
-                target = max(base_dist, target)
+            if unit in ('ratio', 'fraction'):
+                target = val * total
             else:
-                if 0 < val <= 1.0:
-                    target = val * total
-                elif val * 1000.0 < total:
-                    target = val * 1000.0
-                else:
-                    target = 0.95 * total
-                target = max(0.10 * total, min(0.98 * total, target))
+                target = val * 1000.0
+            target = max(0.0, min(total, target))
             idx = len(geo) - 1
             for i, c in enumerate(cum):
                 if c >= target:
@@ -469,7 +450,6 @@ class TsnRunServer:
             lat, lon = self._point_latlon(p, self.isPublic)
             ts = p['t'] if self.isPublic else p['time']
             out.append({'timestamp': int(ts), 'latitude': lat, 'longitude': lon})
-            numeric_index += 1
         dedup = []
         seen = set()
         for it in out:
@@ -597,6 +577,17 @@ class TsnRunServer:
         for item in path:
             item.pop('distance', None)
         if self.isPublic:
+            total_steps = sum(int(n) for n in stepNumbers)
+            setting = self.exerciseSetting or {}
+            try:
+                start_qualified = int(setting.get('startQualifiedTime', 0)) * 60
+                end_qualified = int(setting.get('endQualifiedTime', -1)) * 60
+                min_range = float(setting.get('totalRange', 0)) * 1000.0
+                min_steps = int(setting.get('step', 0))
+                is_valid = int(usedTime >= start_qualified and (end_qualified < 0 or usedTime <= end_qualified)
+                               and sumDistance >= min_range and total_steps >= min_steps)
+            except (TypeError, ValueError):
+                is_valid = None
             stopResp, exerciseRecordId = await self.tsnClient.addExerciseRecord(
                 sportType=self.publicRunTypeConvert(self.logRunType),
                 startTime=self.start_timestamp,
@@ -617,7 +608,8 @@ class TsnRunServer:
                 limitSpeed=self.limitSpeed,
                 limitStride=self.endStride,
                 limitStepFrequency=self.endLimitStepFrequency,
-                gpsDistance=gpsDistance
+                gpsDistance=gpsDistance,
+                isValid=is_valid
             )
             await self.tsnClient.sumExerciseRecord()
             logger.info(stopResp)

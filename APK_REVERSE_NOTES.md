@@ -91,7 +91,8 @@ App 字符串里仍有旧的 `appSecret`（e816…）和公版 `appId`（c929…
 
 - 接口：`app/exerciseSettingV2`、`app/syscampus/getCampusList`
 - 字段：`userPassPointList`、`transformPointList`、`pointList`、`okPointList`、`passLatLngList`、`isSequencePoint`、`middleFaces`、`faceCheckingDistance`、`faceDetectCount`、`faceOutIndex`
-- 真机用户观察：点开始先人脸识别；完成第一个打卡点后继续跑约 200 多米（随机）会触发第二次人脸，同时出现第二、第三个打卡点；点击结束时触发第三次人脸识别。模拟器已按“前一打卡点后 200~300m 触发中途人脸”调整（`TSN_FACE_EXTRA_MIN/MAX` 可调），结束时以 `faceType=3` 上传第三次人脸。
+- 真机用户观察：点开始先人脸识别；完成第一个打卡点后继续跑约 200 多米（随机）会触发第二次人脸，同时出现第二、第三个打卡点；点击结束时触发第三次人脸识别。
+- 实测服务端 `getSetting` 的 `middleFaces` 返回的是公里数（如 `[0.526]`、`[1.079]`，且每次请求会变），不是全程比例；例如第 1.079km 处人脸，若首个打卡点在 ~0.86km，就表现成打卡后再跑 200 多米。模拟器已按公里位置触发中途人脸，结束时以 `faceType=3` 上传第三次人脸。
 - 本地表 `runDb` / `sports` 包含：
   - `latLngList`、`stepList`、`passLatLngList`、`points`
   - `distance`、`gpsDistance`
@@ -111,6 +112,15 @@ App 字符串里仍有旧的 `appSecret`（e816…）和公版 `appId`（c929…
 - `libemulator_check.so`、`libadscope_security.so`、`libdevInfo.so`、`libcommonV2DevInfo.so`
 - `com.secneo...`? 未确认
 - OPPO 安全环境字段（`environment.oppo`）与旧模拟器里的自证对象对应
+
+## 账号实测补充（2026-12-16）
+
+- 学校云地址取学校表 `lan_url`：`https://zqu.boxkj.com`；原 `setCloudUrl` 只接受含 `edu.cn` 的地址，导致请求被发到默认 `http://a.sxstczx.com`，已修复为接受任意学校域名。
+- 旧 refresh token 过期时，服务器返回 `msg` 而不是抛出异常，原代码会继续用过期的 access token；已改为 refresh 失败时自动用账号密码重新登录并写回 token。
+- 阳光跑（runType=1）实测设置：`totalRange=2.5`、`startQualifiedTime=10`、`endQualifiedTime=25`、`step=1500`、`limitSpeed=3.33`、`isStartFace=1`、`isEndFace=1`、`isMidwayFace=0`、`middleFaces=[0.526]/[1.079]`（每次请求随机）、`livingFace=1`。
+- `middleFaces` 单位是公里；`isMidwayFace` 为 0 时也可能给出 `middleFaces`，所以是否上传中途人脸要看 `middleFaces` 列表本身。
+- `campusList` 里可能有多个校区/多组打卡点，需要按 `getLoginUserInfo.campusId` 选当前校区（`getLoginUserInfo` 在服务器繁忙时会返回 503）。
+- 人脸底片/档案照是从 `upms/basUserImage/listBasUserImageFace` 取得并加噪后上传；多份公开实现实测表明服务器会用账号本人底片做 1:1 比对。
 
 ## 结论与下一步
 

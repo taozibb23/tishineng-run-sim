@@ -129,10 +129,11 @@ class TiShiNengSdkPublic:
         return hashlib.md5(text.encode('utf-8')).hexdigest()
 
     def setCloudUrl(self, cloudUrl):
-        # pass
+        if not cloudUrl:
+            return
+        self.cloudUrl = cloudUrl.strip().rstrip('/')
         if "edu.cn" in cloudUrl:
-            self.cloudUrl = cloudUrl
-            host = cloudUrl.replace('http://', '').replace('https://', '')
+            host = cloudUrl.replace('http://', '').replace('https://', '').strip('/')
             self.headers['Host'] = host
 
     def setToken(self, token):
@@ -334,7 +335,7 @@ class TiShiNengSdkPublic:
     async def addExerciseRecord(self, sportType, startTime, endTime, sportTime, sportRange, speed, avgSpeed,
                                 gitudeLatitude, stepNumbers, isSequencePoint, pointList, okPointList, isFaceStatus,
                                 uploadType, identify, geofence, limitSpeed, limitStride, limitStepFrequency,
-                                gpsDistance):
+                                gpsDistance, isValid=None):
         """
         新参数：
             f: isFromMockProvider 0为真实数据 1为模拟数据
@@ -378,6 +379,8 @@ class TiShiNengSdkPublic:
             "h": 0,
             "environment": self.getEnvData(),
         }
+        if isValid is not None:
+            data["isValid"] = int(isValid)
         params = self.v2BaseDict.copy()
         params.update(data)
 

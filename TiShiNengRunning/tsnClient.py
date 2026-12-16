@@ -31,28 +31,24 @@ async def getPublicVersionClient(accountModel: TsnAccount_Model):
                              a_list)
     if lan_url != '' and lan_url is not None:
         tsn.setCloudUrl(lan_url)
-    try:
-        freshTokenResp = await tsn.freshToken(fresh_token)
-        logger.info(freshTokenResp)
-        if 'msg' not in freshTokenResp:
-            async for newDb in get_db():
-                await updateAccessToken(accountModel.id, newDb, freshTokenResp['access_token'],
-                                        freshTokenResp['refresh_token'], freshTokenResp['expires_in'])
-            tsn.setToken(freshTokenResp['access_token'])
-    except TiShiNengError as e:
-        if e.code == 401:
-            logger.info("token失效，重新获取")
-            tokenResp = await tsn.getAccessToken(username, password)
-            logger.info(tokenResp)
-            if 'msg' not in tokenResp:
-                async for newDb in get_db():
-                    await updateAccessToken(accountModel.id, newDb, tokenResp['access_token'],
-                                            tokenResp['refresh_token'], tokenResp['expires_in'])
-                tsn.setToken(tokenResp['access_token'])
-            else:
-                raise TiShiNengError(tokenResp['msg'], 10001)
-        else:
-            raise e
+    freshTokenResp = await tsn.freshToken(fresh_token)
+    if isinstance(freshTokenResp, dict) and freshTokenResp.get('access_token') and not freshTokenResp.get('msg'):
+        async for newDb in get_db():
+            await updateAccessToken(accountModel.id, newDb, freshTokenResp['access_token'],
+                                    freshTokenResp.get('refresh_token', fresh_token),
+                                    freshTokenResp.get('expires_in', 86399))
+        tsn.setToken(freshTokenResp['access_token'])
+    else:
+        logger.info("refresh token 已失效，使用账号密码重新登录")
+        tokenResp = await tsn.getAccessToken(username, password)
+        if not isinstance(tokenResp, dict) or not tokenResp.get('access_token'):
+            msg = tokenResp.get('msg', '登录失败') if isinstance(tokenResp, dict) else str(tokenResp)
+            raise TiShiNengError(msg, 10001)
+        async for newDb in get_db():
+            await updateAccessToken(accountModel.id, newDb, tokenResp['access_token'],
+                                    tokenResp.get('refresh_token', fresh_token),
+                                    tokenResp.get('expires_in', 86399))
+        tsn.setToken(tokenResp['access_token'])
     return tsn
 
 
