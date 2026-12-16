@@ -18,8 +18,8 @@ class TiShiNengSdkBase:
         self.appSign = '7F:C0:22:E6:7C:7D:2A:CC:C3:C8:77:0A:46:13:8D:C3'
         self.apiUrl = 'https://m.boxkj.com'
         self.platform = '1'
-        self.versionName = '2.0.16'
-        self.version = '20160'
+        self.versionName = '2.0.26'
+        self.version = '20260'
         self.httpClient = httpx.AsyncClient()
         self.token = token
         self.headers = {

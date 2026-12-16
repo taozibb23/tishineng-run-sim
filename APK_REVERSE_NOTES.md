@@ -1,0 +1,110 @@
+# 体适能 App APK 逆向记录
+
+本文件记录对用户提供的体适能 Android 安装包进行静态分析得到的线索，供后续完善模拟器和核对接口。
+
+## 样本信息
+
+- 文件：`base..apk`
+- SHA-256：`2a1e7f24563deaf13fba728a199c449692023dcacf136092fcd00902f5296a76`
+- 包名：`com.bxkj.student`
+- versionName：`2.0.26`
+- versionCode：`20260`
+- minSdkVersion：21，targetSdkVersion：30
+- Application 类：`com.SecShell.SecShell.AW`
+- appComponentFactory：`com.SecShell.SecShell.AP`
+
+项目已把请求里的版本号从旧的 2.0.16 / 20160 更新为 APK 中的 2.0.26 / 20260（`TiShiNengSdkBase.py`）。
+
+## 加固与保护
+
+- 使用 SecShell 加固：`libSecShell.so`、`libxeno_native.so`、`libtsnsecret.so`。
+- 可见 `classes.dex` 的 DEX 数据区只有约 1.4MB、541 个类（主要是 AndroidX 等壳代码），文件却有约 73MB，尾部是保护壳载荷。
+- androguard 可以解析壳 DEX，但真实业务类（`com.bxkj.student...`）不在可见的 class defs 里；完整反编译需要在运行环境脱壳或抓包。
+- 字符串池中仍能看到业务类名、接口路径和字段名，价值很高。
+
+## 从 APK 字符串里发现的新接口路径
+
+新版 App 中大量使用 `app/...` 前缀的接口，旧模拟器 SDK 主要使用 `/exercise/.../2a36d143/...`：
+
+- `app/exerciseSettingV2`
+- `app/getStartTime`
+- `app/addExerciseRecord`
+- `app/getExerciseRecord`
+- `app/getExerciseStatistics`
+- `app/getExerciseDescription`
+- `app/getRecordDetail`
+- `app/getRecordList`
+- `app/feedbackExerciseRecord`
+- `app/runingFace/appRuningFace`
+- `app/runingFace/isUpFaces`
+- `app/runingFace/registerFaceApi`
+- `app/faceCheck`
+- `app/faceDetect`
+- `app/faceCollect`
+- `app/checkFaceResult`
+- `app/syscampus/getCampusList`
+- `app/field/getFieldByCampus`
+- `exercise/addAiFitnessRecord`
+
+同时能看到这些域名：
+
+- `https://m.boxkj.com/`
+- `https://tsncs.boxkj.com/`
+- `https://h.boxkj.com/`
+- `https://mall.boxkj.com/`
+
+App 字符串里仍有旧的 `appSecret`（e816…）和公版 `appId`（c929…），说明部分公版加密参数可能沿用；但新接口是否使用相同加密封装，要结合运行时抓包确认。`libtsnsecret.so` 里能看到 `aesRsaEncrypt`、`aesRsaDecrypt`、AES/RSA/OpenSSL/nlohmann::json 等符号，说明新版仍使用 AES+RSA 请求封装，只是可能换了接口路径或参数包装。
+
+### 无凭据接口探测（2026-12-16）
+
+- `https://m.boxkj.com/app/exerciseSettingV2` → HTTP 200，`{"returnCode":601,"returnMsg":"认证失败"}`
+- `https://m.boxkj.com/app/getStartTime`、`/app/runingFace/isUpFaces` → 同样返回 601，说明接口存在
+- `https://m.boxkj.com/exercise/exerciseSetting/2a36d143/getSetting` → 404
+- `http://a.sxstczx.com/exercise/exerciseSetting/2a36d143/getSetting` → 403（未带鉴权）
+- `http://a.sxstczx.com/app/exerciseSettingV2` → 404
+- `https://tsncs.boxkj.com/app/...` → 500，旧 `/exercise/...` → 404
+
+结论：服务器上至少存在两套接口：`m.boxkj.com/app/...`（新版）和 `a.sxstczx.com/exercise/...`（旧公版云）。用户所在学校实际走哪一套，需要授权后从学校配置或抓包确认；这一步决定模拟器是否也要切换到 `/app/exerciseSettingV2`、`/app/getStartTime`、`/app/runingFace/appRuningFace` 等新路径。
+
+## 人脸相关
+
+- 集成了 **百度 IDL FaceSDK 4.1.5**（`Baidu-IDL-FaceSDK`、`libbdface_sdk.so`、`assets/detect.ms`、`align`、`blur`、`occlusion`、`mouth_close` 等模型）。
+- 含动作活体枚举：眨眼、张嘴、抬头、点头、摇头、左右转（`BDFACE_ACTION_LIVE_*`）。
+- 相关类/页面：`FaceLiveV3Activity`、`FaceCheckRepository`、`FaceDetectRepository`、`FaceCollectRepository`、`SportsHomeVM$checkSendFaceResult`。
+- 运行流程还出现 `app/runingFace/isUpFaces`、`app/runingFace/registerFaceApi`，说明人脸可能分注册/检测/结果上报多个步骤。
+- 本地数据库有 `face` 表，字段包括 `identify`、`type`、`facePath`、`coordinates`、`timeStamp`。
+
+当前模拟器用的是旧的 `/exercise/exerciseRunningFace/2a36d143/face` 单图接口，PC 摄像头是实时抓拍单张照片；若服务端升级到新版动作活体，单张照片可能对不上。需要运行时抓包确认跑中三次人脸实际调用哪个接口、是否要求动作序列或本地活体结果。
+
+## 打卡点/轨迹相关字段
+
+在 APK 字符串和 SQLite 表结构里看到了：
+
+- 接口：`app/exerciseSettingV2`、`app/syscampus/getCampusList`
+- 字段：`userPassPointList`、`transformPointList`、`pointList`、`okPointList`、`passLatLngList`、`isSequencePoint`、`middleFaces`、`faceCheckingDistance`、`faceDetectCount`、`faceOutIndex`
+- 本地表 `runDb` / `sports` 包含：
+  - `latLngList`、`stepList`、`passLatLngList`、`points`
+  - `distance`、`gpsDistance`
+  - `isFaceOut`、`faceDetectCount`、`startFace`、`midFace`、`endFace`
+  - `uploadType`、`isException`、`faceCheckingDistance`、`pauseLatLng`、`uploadType`
+
+这说明新版 App：
+- 本地会记录已通过的打卡点（`passLatLngList`）和待上传队列；
+- 人脸校验受距离/次数触发（`faceCheckingDistance`、`faceDetectCount`），不只是固定开始/中/结束三次；
+- `userPassPointList` 可能与打卡点进度回传或校准有关。
+
+目前模拟器已经支持运行中轮询并合并新打卡点、生成时自动补绕打卡点、并可从接口返回里保存完整的 `exerciseSetting` 到 `routes/last_exercise_setting.json`，用于核对真实字段。
+
+## 风控/环境检测线索
+
+- `isFromMockProvider`、`setIsFromMockProvider`、`getSetIsFromMockProviderMethod`
+- `libemulator_check.so`、`libadscope_security.so`、`libdevInfo.so`、`libcommonV2DevInfo.so`
+- `com.secneo...`? 未确认
+- OPPO 安全环境字段（`environment.oppo`）与旧模拟器里的自证对象对应
+
+## 结论与下一步
+
+1. 新版 App 的接口路径和旧模拟器 SDK 已有明显差异，很可能存在接口版本迁移；需要 App 实际跑一次跑步并抓包，确认学校当前使用的接口和字段。
+2. 人脸不只是简单单图：APK 内含百度动作活体和多步人脸接口，若要跟新版完全一致，需要脱壳或在真机/模拟器抓取人脸请求与本地活体结果。
+3. 已经根据 APK 更新请求版本号为 2.0.26 / 20260，并保留抓包/设置落盘工具，方便下一步对比。
+4. 脱壳方向：手机开启 USB 调试后用 adb + Frida/BlackDex 类工具在运行时 dump 真实 dex，或使用新版 App 抓包确认实际调用的接口。

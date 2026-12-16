@@ -27,7 +27,7 @@
 - `validate_run_json.py`：轨迹物理量/统计量自洽校验器；
 - 跑步流程改造、接口字段一致性修复与说明文档。
 
-更细的来源声明见 [NOTICE.md](<NOTICE.md>)，全部改动清单见 [RUN_TRACK_README.md](<RUN_TRACK_README.md>)。
+更细的来源声明见 [NOTICE.md](<NOTICE.md>)，全部改动清单见 [RUN_TRACK_README.md](<RUN_TRACK_README.md>)，APK 静态分析记录见 [APK_REVERSE_NOTES.md](<APK_REVERSE_NOTES.md>)。
 
 ## 功能
 

@@ -324,6 +324,14 @@ class TsnRunServer:
                 merged.append(p)
         self.pointList = merged
 
+    def _save_exercise_setting_debug(self):
+        try:
+            path = Path(__file__).resolve().parent.parent / "routes" / "last_exercise_setting.json"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(self.exerciseSetting, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+        except Exception as e:
+            logger.warning(f"保存 exerciseSetting 失败: {e}")
+
     def _write_live_points(self):
         try:
             data = {
@@ -674,6 +682,7 @@ class TsnRunServer:
         else:
             self.exerciseSetting = await self.tsnClient.getSportSetting(self.logRunType.value)
 
+        self._save_exercise_setting_debug()
         self.identify = self.exerciseSetting.get('identify', self.identify)
         self.isSequencePoint = str(self.exerciseSetting.get('isSequencePoint', '0'))
         self.isStartFace = int(self.exerciseSetting.get('isStartFace', 0))
