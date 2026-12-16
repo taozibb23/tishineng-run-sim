@@ -188,7 +188,12 @@ async def _accounts_async():
                 })
         return rows, None
     except Exception as e:
-        return [], f"读取账号失败（先确认已在终端授权账号）：{e}"
+        msg = str(e)
+        if "no such table" in msg.lower():
+            msg = "还没有授权账号：先在终端 ./start.sh → 1 更新学校列表 → 2 授权账号，然后点刷新账号。"
+        else:
+            msg = f"读取账号失败（先确认已在终端授权账号）：{msg}"
+        return [], msg
 
 
 async def _checkpoints_async(account_id, run_type, latitude, longitude):
