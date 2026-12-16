@@ -396,3 +396,30 @@ class LiveFaceCapture:
                     self._json(200, {"ok": True})
 
         return Handler
+
+
+if __name__ == "__main__":
+    import argparse
+
+    ap = argparse.ArgumentParser(description="实时人脸抓拍页面（可单独启动测试）")
+    ap.add_argument("--host", default="0.0.0.0")
+    ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--out-dir", default="live_faces")
+    ap.add_argument("--demo", action="store_true", help="持续创建测试拍照请求，用于验证浏览器/摄像头")
+    args = ap.parse_args()
+
+    cap = LiveFaceCapture(out_dir=args.out_dir, host=args.host, port=args.port)
+    cap.start()
+    if args.demo:
+        print("演示模式：页面会持续提示拍照；按 Ctrl+C 停止服务。", flush=True)
+    else:
+        print("服务已启动；当前没有拍照请求（正式跑步时由程序自动发起）。按 Ctrl+C 停止。", flush=True)
+    try:
+        while True:
+            if args.demo and not cap.status().get("pending"):
+                cap.request_face(2)
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        cap.stop()
