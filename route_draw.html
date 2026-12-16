@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>跑步轨迹绘制工具</title>
+<link rel="stylesheet" href="vendor/leaflet/leaflet.css"/>
+<style>
+  html, body { height: 100%; margin: 0; font-family: system-ui, "Microsoft YaHei", sans-serif; }
+  #map { position: absolute; inset: 0; background: #1e2328; }
+  #bar {
+    position: absolute; z-index: 1000; top: 12px; left: 12px; right: 12px;
+    display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+    background: rgba(255,255,255,.94); padding: 10px 12px; border-radius: 10px;
+    box-shadow: 0 4px 18px rgba(0,0,0,.22); font-size: 14px;
+  }
+  #bar button {
+    padding: 6px 12px; border: 1px solid #cfd6dd; background: #fff; border-radius: 6px;
+    cursor: pointer; font-size: 14px;
+  }
+  #bar button:hover { background: #eef4ff; }
+  #bar .primary { background: #1769e0; border-color: #1769e0; color: #fff; }
+  #bar .primary:hover { background: #0f56bd; }
+  #info {
+    position: absolute; z-index: 1000; left: 12px; bottom: 12px;
+    background: rgba(20,24,30,.88); color: #e8eef7; padding: 10px 14px; border-radius: 8px;
+    font-size: 13px; line-height: 1.7; max-width: 560px;
+  }
+  #info b { color: #7cc4ff; }
+  #hint {
+    position: absolute; z-index: 1000; right: 12px; bottom: 12px;
+    background: rgba(255,255,255,.92); padding: 8px 12px; border-radius: 8px;
+    font-size: 12px; color: #333; max-width: 320px; line-height: 1.6;
+  }
+  label { display: inline-flex; gap: 4px; align-items: center; }
+  .num { font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <strong>跑步轨迹绘制</strong>
+  <button id="undo">撤销上一点</button>
+  <button id="clear">清空</button>
+  <label><input type="checkbox" id="closed"/> 闭合环路</label>
+  <button id="locate">定位到我</button>
+  <button id="export" class="primary">导出 GPX</button>
+  <span id="stat" class="num"></span>
+</div>
+<div id="map"></div>
+<div id="info">
+  <div><b>点数：</b><span id="n">0</span>　<b>折线长度：</b><span id="dist">0 m</span></div>
+  <div style="opacity:.75">点击地图添加轨迹点，点击圆点可删除。导出后在项目目录运行：</div>
+  <div style="font-family:monospace;font-size:12px;margin-top:4px">python3 tsn_path_sim.py --gpx route.gpx --distance 3 --pace 6:00 --out run.json</div>
+</div>
+<div id="hint">
+  提示：GPX 里的点只作为“路线骨架”，Python 会自动平滑、按配速重新采样并加 GPS 噪声，不会复用任何历史跑步记录。<br>
+  Leaflet 库已放在本地 vendor/leaflet/；地图瓦片需要网络，瓦片加载失败时仍可拖动/缩放概略视图后点击加点并导出 GPX。
+</div>
+<script src="vendor/leaflet/leaflet.js"></script>
+<script>
+const DEFAULT_CENTER = [39.9042, 116.4074];
+const map = L.map('map', { zoomControl: true }).setView(DEFAULT_CENTER, 15);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  maxZoom: 19, attribution: '&copy; OpenStreetMap contributors'
+}).addTo(map);
+
+let pts = [];              // [lat, lng]
+let polyline = null;
+const markerGroup = L.layerGroup().addTo(map);
+
+function hav(a, b) {
+  const R = 6371000, p1 = a[0] * Math.PI / 180, p2 = b[0] * Math.PI / 180;
+  const dp = (b[0] - a[0]) * Math.PI / 180;
+  const dl = (b[1] - a[1]) * Math.PI / 180;
+  const x = Math.sin(dp / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(Math.min(1, x)));
+}
+
+function fmtDist(m) {
+  return m >= 1000 ? (m / 1000).toFixed(2) + ' km' : Math.round(m) + ' m';
+}
+
+function redraw() {
+  if (polyline) map.removeLayer(polyline);
+  const closed = document.getElementById('closed').checked;
+  let latlngs = pts.map(p => [p[0], p[1]]);
+  if (closed && pts.length > 2) latlngs = latlngs.concat([[pts[0][0], pts[0][1]]]);
+  if (latlngs.length >= 2) {
+    polyline = L.polyline(latlngs, { color: '#1769e0', weight: 4, opacity: 0.9 }).addTo(map);
+  }
+  markerGroup.clearLayers();
+  pts.forEach((p, i) => {
+    const m = L.circleMarker([p[0], p[1]], {
+      radius: 5, color: '#fff', weight: 2, fillColor: i === 0 ? '#22a06b' : '#1769e0', fillOpacity: 1,
+      bubblingMouseEvents: false
+    }).addTo(markerGroup);
+    m.bindTooltip(String(i + 1), { permanent: false });
+    m.on('click', (ev) => {
+      if (ev.originalEvent) { L.DomEvent.stopPropagation(ev.originalEvent); }
+      pts.splice(i, 1);
+      redraw();
+    });
+  });
+  let d = 0;
+  for (let i = 1; i < pts.length; i++) d += hav(pts[i - 1], pts[i]);
+  if (closed && pts.length > 2) d += hav(pts[pts.length - 1], pts[0]);
+  document.getElementById('n').textContent = pts.length;
+  document.getElementById('dist').textContent = fmtDist(d);
+  document.getElementById('stat').textContent = pts.length ? '起点 ' + pts[0][0].toFixed(5) + ', ' + pts[0][1].toFixed(5) : '';
+}
+
+map.on('click', (e) => {
+  pts.push([e.latlng.lat, e.latlng.lng]);
+  redraw();
+});
+document.getElementById('closed').addEventListener('change', redraw);
+document.getElementById('undo').onclick = () => { pts.pop(); redraw(); };
+document.getElementById('clear').onclick = () => { if (confirm('清空所有点？')) { pts = []; redraw(); } };
+document.getElementById('locate').onclick = () => {
+  if (!navigator.geolocation) { alert('浏览器不支持定位'); return; }
+  navigator.geolocation.getCurrentPosition((pos) => {
+    map.setView([pos.coords.latitude, pos.coords.longitude], 17);
+  }, () => alert('定位失败，请手动拖动地图'), { enableHighAccuracy: true, timeout: 10000 });
+};
+document.getElementById('export').onclick = () => {
+  if (pts.length < 2) { alert('至少需要两个点'); return; }
+  const closed = document.getElementById('closed').checked;
+  const out = pts.slice();
+  if (closed) out.push(pts[0]);
+  const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 12);
+  let xml = '<?xml version="1.0" encoding="UTF-8"?>\n';
+  xml += '<gpx version="1.1" creator="route_draw.html" xmlns="http://www.topografix.com/GPX/1/1">\n';
+  xml += '<trk><name>Drawn Route</name><type>running</type><trkseg>\n';
+  out.forEach(p => { xml += '<trkpt lat="' + p[0].toFixed(7) + '" lon="' + p[1].toFixed(7) + '"></trkpt>\n'; });
+  xml += '</trkseg></trk></gpx>\n';
+  const blob = new Blob([xml], { type: 'application/gpx+xml' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'route_' + stamp + '.gpx';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+redraw();
+</script>
+</body>
+</html>
