@@ -15,6 +15,15 @@
 
 项目已把请求里的版本号从旧的 2.0.16 / 20160 更新为 APK 中的 2.0.26 / 20260（`TiShiNengSdkBase.py`）。
 
+真机 ADB 只读核对：已安装 APK 与附件 APK SHA-256 完全一致；手机为 OPPO Reno14（PLA110），Android 16 / API 36，系统构建 `PLA110_16.0.10.600(CN01)`，App versionName 2.0.26 / versionCode 20260。
+
+- 安装包路径：`/data/app/~~bx4cDEp7fiuXtFuy880QEg==/com.bxkj.student-TOxTg48r-VKU9TzbiZ9G4A==/base.apk`
+- splits=[base]，primaryCpuAbi=arm64-v8a，flags=[HAS_CODE ALLOW_CLEAR_USER_DATA LARGE_HEAP]，包未开启 debuggable，`run-as` 不可用
+- 当前前台 Activity：`com.bxkj.student/.v2.ui.sports.v3.V3SportsHomeActivity`；日志还出现 `SelectSchoolV2Activity`、`LoginActivity`、`MainActivity` 等
+- 体适能外部存储 `/sdcard/Android/data/com.bxkj.student` 目前只看到 `amap` 等缓存目录；内部数据目录 `/data/user/0/com.bxkj.student` 受系统权限保护
+- 进程日志里未发现打印 HTTP 请求的调试日志（没有直接暴露接口 URL/参数）
+- 应用已是 V3SportsHomeActivity 版本，结合新版本 API 路径，说明模拟器后续需要重点验证旧 `/exercise/.../2a36d143` 接口是否仍被所在学校服务器支持
+
 ## 加固与保护
 
 - 使用 SecShell 加固：`libSecShell.so`、`libxeno_native.so`、`libtsnsecret.so`。
