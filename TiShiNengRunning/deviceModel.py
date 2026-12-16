@@ -34,9 +34,9 @@ class DeviceModel:
         self.brand = (os.environ.get("TSN_DEVICE_BRAND") or _android_prop("ro.product.brand")
                       or str(profile.get("brand") or "") or "OPPO")
         self.model = (os.environ.get("TSN_DEVICE_MODEL") or _android_prop("ro.product.model")
-                      or str(profile.get("model") or "") or "OPPO")
+                      or str(profile.get("model") or "") or "PLA110")
         self.osver = (os.environ.get("TSN_OS_VERSION") or _android_prop("ro.build.version.release")
-                      or str(profile.get("os_version") or profile.get("osver") or "") or "14")
+                      or str(profile.get("os_version") or profile.get("osver") or "") or "15")
         self.a_list = (os.environ.get("TSN_ABI_LIST") or _android_prop("ro.product.cpu.abi")
                        or str(profile.get("a_list") or "") or "arm64-v8a")
 

@@ -19,7 +19,7 @@
 | 人脸复用账号档案照 | 新增 `live_face.py`：跑步期间启动本地抓拍页，开始/中途/结束人脸由手机或电脑摄像头现场拍摄并回传；`TSN_FACE_SOURCE=profile` 才回退档案照 |
 | okPointList 按总时长均分值、无条件全部打卡 | 路线覆盖全部打卡点时按实际进入 `okRadius` 的时间生成；未覆盖时先把缺失打卡点插入轨迹 (`TSN_FORCE_CHECKPOINT_ROUTE=1`)，仍缺则 `TSN_BYPASS_CHECKPOINTS=1` 均匀补时间伪造全部打卡点；`=0` 时严格按实际经过点、必打点缺失提前报错 |
 | 公版人脸 multipart 声明 `image/png` 但内容是 JPEG | 改成 `image/jpeg`；私版同样修正文件名和 MIME |
-| 私版参数固定 `"version": "13"` | 与设备配置的 Android 版本一致；设备画像默认 OPPO（型号占位 `OPPO`、Android 14），可用环境变量或 `device_profile.json` 覆盖为真机型号/版本 |
+| 私版参数固定 `"version": "13"` | 与设备配置的 Android 版本一致；设备画像默认 OPPO PLA110 / Android 15（按 USB 识别到的 OPPO Reno14），可用环境变量或 `device_profile.json` 覆盖 |
 | 历史轨迹爬取菜单仍在 | 菜单第 4 项停用，只保留自动生成/GPX 两种轨迹来源 |
 
 ## 使用方法

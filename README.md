@@ -146,7 +146,7 @@ cd ~/Foray_project/tishineng-run-sim
 | `TSN_ROUTE_FILE` | 指定 GPX/JSON 路线 |
 | `TSN_START_LAT` / `TSN_START_LON` | 自动生成环路的起点 |
 | `TSN_PACE_SEC_PER_KM` | 目标配速（秒/公里） |
-| `TSN_DEVICE_BRAND` / `TSN_DEVICE_MODEL` / `TSN_OS_VERSION` / `TSN_ABI_LIST` | 覆盖设备画像（默认品牌 OPPO；也可复制 `device_profile.example.json` 为 `device_profile.json` 填写真机型号和系统版本） |
+| `TSN_DEVICE_BRAND` / `TSN_DEVICE_MODEL` / `TSN_OS_VERSION` / `TSN_ABI_LIST` | 覆盖设备画像（默认 OPPO PLA110 / Android 15；也可复制 `device_profile.example.json` 为 `device_profile.json` 改型号和系统版本） |
 | `TSN_FACE_SOURCE` | 默认 `live` 使用实时抓拍；设为 `profile` 退回账号档案照 |
 | `TSN_LIVE_FACE_PORT` | 抓拍页面端口，默认 8765 |
 | `TSN_FACE_TIMEOUT` | 单次等待拍照超时秒数，默认 180 |
@@ -199,7 +199,7 @@ python3 validate_run_json.py tsn_run_drawn.json
 ## 已知限制
 
 - 实时抓拍默认使用摄像头单张照片，满足“本次拍摄、与档案照不同”的目标；若服务端要求眨眼/转头等动作活体检测，单张照片仍可能通不过。`TSN_FACE_SOURCE=profile` 模式会复用账号档案照，检测面更高；
-- 设备画像默认品牌为 OPPO、型号占位 `OPPO`、Android 14；服务端若与历史记录比对设备信息，需用环境变量把型号和系统版本覆盖为真机真实值；
+- 设备画像默认已按 USB 识别到的 OPPO Reno14 设为 OPPO / PLA110 / Android 15；如果手机系统已经升级到更高 Android 版本，用 `device_profile.json` 或环境变量改掉 `os_version`；
 - 公版 `environment.oppo`、`d/f/m/h` 为客户端自证字段，若服务端校验真实设备证明，会出现不一致；
 - Python httpx 的 TLS/HTTP 指纹与真实 App 的 OkHttp 存在差异；
 - 私版人脸接口尚未接入跑步流程；

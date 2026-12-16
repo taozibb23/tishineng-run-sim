@@ -662,8 +662,8 @@ def compute_ok_points(track, point_list, is_public=True, default_radius=50.0):
 def build_ok_points_for_upload(track, point_list, is_public=True, default_radius=50.0, bypass=True):
     """上传用 okPointList。
 
-    路线覆盖全部有效打卡点时沿用真实经过时间；只要缺少任意打卡点且 bypass=True，
-    就按原仓库的做法把所有打卡点均匀分配时间伪造齐全，绕过只认 okPointList 的检查。
+    路线覆盖全部有效打卡点时沿用真实经过时间；缺少部分且 bypass=True 时，
+    保留实际经过点的时间，仅给漏掉的点按相邻真实时间插值补齐，绕过只认 okPointList 的检查。
     """
     valid = []
     for p in point_list or []:
@@ -677,20 +677,8 @@ def build_ok_points_for_upload(track, point_list, is_public=True, default_radius
             continue
     if not valid:
         return []
-    actual = compute_ok_points(track, valid, is_public, default_radius)
-    if not bypass or len(actual) >= len(valid):
-        return actual
 
-    if is_public:
-        first_ts = int(track[0]["t"])
-        last_ts = int(track[-1]["t"])
-    else:
-        first_ts = int(track[0]["time"])
-        last_ts = int(track[-1]["time"])
-    step = max(1, (last_ts - first_ts) // (len(valid) + 4))
-    out = []
-    for idx, p in enumerate(valid):
-        ts = first_ts + step * (idx + 1)
+    def make_item(p, ts):
         item = {
             "latitude": float(p["latitude"]),
             "content": p.get("content", ""),
@@ -700,5 +688,59 @@ def build_ok_points_for_upload(track, point_list, is_public=True, default_radius
         }
         if "sort" in p:
             item["sort"] = p["sort"]
-        out.append(item)
-    return out
+        return item
+
+    def track_ts(q):
+        return int(q["t"] if is_public else q["time"])
+
+    # 顺序匹配真实经过的打卡点
+    hit_time = {}
+    cursor = 0
+    for idx, p in enumerate(valid):
+        plat, plon = float(p["latitude"]), float(p["longitude"])
+        try:
+            radius = float(p.get("okRadius", default_radius) or default_radius)
+        except (TypeError, ValueError):
+            radius = default_radius
+        found = -1
+        for j in range(cursor, len(track)):
+            q = track[j]
+            if is_public:
+                qlat, qlon = q["a"], q["o"]
+            else:
+                qlat, qlon = q["latitude"], q["longitude"]
+            if haversine(plat, plon, qlat, qlon) <= radius:
+                found = j
+                break
+        if found >= 0:
+            hit_time[idx] = track_ts(track[found])
+            cursor = found + 1
+
+    if not bypass or len(hit_time) >= len(valid):
+        return [make_item(p, hit_time[i]) for i, p in enumerate(valid) if i in hit_time]
+
+    first_ts = track_ts(track[0])
+    last_ts = track_ts(track[-1])
+    n = len(valid)
+    times = [hit_time.get(i) for i in range(n)]
+    anchors = [i for i in range(n) if times[i] is not None]
+    if not anchors:
+        for i in range(n):
+            times[i] = int(first_ts + (last_ts - first_ts) * (i + 1) / (n + 1))
+    else:
+        # 第一个真实点之前按时间插值
+        a = anchors[0]
+        for i in range(a):
+            times[i] = int(first_ts + (times[a] - first_ts) * (i + 1) / (a + 1))
+        # 相邻真实点之间插值
+        for k in range(len(anchors) - 1):
+            l, r = anchors[k], anchors[k + 1]
+            lt, rt = times[l], times[r]
+            for i in range(l + 1, r):
+                times[i] = int(lt + (rt - lt) * (i - l) / (r - l))
+        # 最后一个真实点之后插值
+        z = anchors[-1]
+        for i in range(z + 1, n):
+            times[i] = int(times[z] + (last_ts - times[z]) * (i - z) / (n - z))
+    return [make_item(p, int(times[i] or first_ts)) for i, p in enumerate(valid)]
+
