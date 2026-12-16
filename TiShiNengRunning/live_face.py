@@ -37,6 +37,7 @@ CAPTURE_HTML = r"""<!doctype html>
   button, .filebtn { display: block; width: 100%; padding: 14px; border: 0; border-radius: 10px; background: #1769e0; color: #fff; font-size: 17px; font-weight: 600; text-align: center; cursor: pointer; }
   button:disabled { background: #334155; color: #8b9bb0; cursor: default; }
   .filebtn input { display: none; }
+  .filebtn.secondary { background: #243244; color: #dbe7f7; margin-top: 10px; }
   #fallback { display: none; }
   #fallback p { font-size: 13px; color: #b6c4d6; line-height: 1.6; }
   #msg { min-height: 24px; margin-top: 12px; color: #7cc4ff; font-size: 14px; text-align: center; }
@@ -51,6 +52,9 @@ CAPTURE_HTML = r"""<!doctype html>
   <div id="preview">
     <video id="video" playsinline muted autoplay></video>
     <button id="shoot" disabled>拍摄并上传</button>
+    <label class="filebtn secondary">上传已有照片
+      <input id="filePick" type="file" accept="image/*" disabled>
+    </label>
   </div>
 
   <div id="fallback">
@@ -77,6 +81,7 @@ const fallbackEl = document.getElementById('fallback');
 const videoEl = document.getElementById('video');
 const shootBtn = document.getElementById('shoot');
 const fileInput = document.getElementById('fileCapture');
+const filePick = document.getElementById('filePick');
 const msgEl = document.getElementById('msg');
 
 async function initCamera() {
@@ -104,6 +109,7 @@ async function uploadBlob(blob) {
   if (!currentReq) return;
   shootBtn.disabled = true;
   fileInput.disabled = true;
+  filePick.disabled = true;
   try {
     const res = await fetch('/api/upload?req=' + encodeURIComponent(currentReq.id), {
       method: 'POST',
@@ -118,6 +124,7 @@ async function uploadBlob(blob) {
     msgEl.textContent = '上传失败：' + e.message;
     shootBtn.disabled = false;
     fileInput.disabled = false;
+    filePick.disabled = false;
   }
   poll();
 }
@@ -162,6 +169,7 @@ async function poll() {
       document.title = '请拍摄 ' + name;
       shootBtn.disabled = !cameraReady;
       fileInput.disabled = false;
+      filePick.disabled = false;
     } else {
       promptEl.textContent = '暂时没有拍照请求，保持页面打开...';
       promptEl.className = 'idle';
@@ -169,6 +177,7 @@ async function poll() {
       document.title = '体适能人脸抓拍';
       shootBtn.disabled = true;
       fileInput.disabled = true;
+      filePick.disabled = true;
     }
   } catch (e) {
     promptEl.textContent = '连接失败，正在重试...';
@@ -178,6 +187,11 @@ async function poll() {
 
 shootBtn.addEventListener('click', shoot);
 fileInput.addEventListener('change', (e) => {
+  const f = e.target.files && e.target.files[0];
+  if (f) sendFile(f);
+  e.target.value = '';
+});
+filePick.addEventListener('change', (e) => {
   const f = e.target.files && e.target.files[0];
   if (f) sendFile(f);
   e.target.value = '';
