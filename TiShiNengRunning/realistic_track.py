@@ -559,3 +559,48 @@ def compute_ok_points(track, point_list, is_public=True, default_radius=50.0):
         hits.append(item)
         cursor = found + 1
     return hits
+
+
+def build_ok_points_for_upload(track, point_list, is_public=True, default_radius=50.0, bypass=True):
+    """上传用 okPointList。
+
+    路线覆盖全部有效打卡点时沿用真实经过时间；只要缺少任意打卡点且 bypass=True，
+    就按原仓库的做法把所有打卡点均匀分配时间伪造齐全，绕过只认 okPointList 的检查。
+    """
+    valid = []
+    for p in point_list or []:
+        if not isinstance(p, dict):
+            continue
+        try:
+            float(p["latitude"])
+            float(p["longitude"])
+            valid.append(p)
+        except (KeyError, TypeError, ValueError):
+            continue
+    if not valid:
+        return []
+    actual = compute_ok_points(track, valid, is_public, default_radius)
+    if not bypass or len(actual) >= len(valid):
+        return actual
+
+    if is_public:
+        first_ts = int(track[0]["t"])
+        last_ts = int(track[-1]["t"])
+    else:
+        first_ts = int(track[0]["time"])
+        last_ts = int(track[-1]["time"])
+    step = max(1, (last_ts - first_ts) // (len(valid) + 4))
+    out = []
+    for idx, p in enumerate(valid):
+        ts = first_ts + step * (idx + 1)
+        item = {
+            "latitude": float(p["latitude"]),
+            "content": p.get("content", ""),
+            "id": p.get("id"),
+            "time": datetime.datetime.fromtimestamp(ts / 1000).strftime("%Y-%m-%d %H:%M:%S"),
+            "longitude": float(p["longitude"]),
+        }
+        if "sort" in p:
+            item["sort"] = p["sort"]
+        out.append(item)
+    return out

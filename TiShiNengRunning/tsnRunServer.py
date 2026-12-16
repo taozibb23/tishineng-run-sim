@@ -14,7 +14,7 @@ from loguru import logger
 from sqlalchemy import select, func
 
 from TiShiNengError import TiShiNengError
-from realistic_track import (DensePath, compute_ok_points, generate_auto_route, generate_run, load_route_file)
+from realistic_track import (DensePath, build_ok_points_for_upload, compute_ok_points, generate_auto_route, generate_run, load_route_file)
 from live_face import LiveFaceCapture
 from database import get_db
 from models import TsnAccount_Model, RunPath
@@ -405,7 +405,8 @@ class TsnRunServer:
         endTimeStr = datetime.datetime.fromtimestamp(endTime / 1000).strftime('%Y-%m-%d %H:%M:%S')
         logger.info(f"跑步中，预计结束时间：{endTimeStr}")
         usedTime = (endTime - int(self.start_timestamp)) // 1000
-        okPointList = compute_ok_points(path, self.pointList, self.isPublic)
+        bypass_check = os.environ.get('TSN_BYPASS_CHECKPOINTS', '1').lower() not in ('0', 'false', 'no', 'off')
+        okPointList = build_ok_points_for_upload(path, self.pointList, self.isPublic, bypass=bypass_check)
         distanceKm = sumDistance / 1000
         paceTime = usedTime / distanceKm
         paceMinute = int(paceTime // 60)
@@ -656,7 +657,11 @@ class TsnRunServer:
             if must and str(p.get('id')) not in hit_ids:
                 missing.append(p.get('id'))
         if missing:
-            raise TiShiNengError(f'路线未经过必打点 {missing}，请用鼠标把路线画到这些点附近（默认半径 50m）', 200000)
+            bypass_check = os.environ.get('TSN_BYPASS_CHECKPOINTS', '1').lower() not in ('0', 'false', 'no', 'off')
+            if bypass_check:
+                logger.warning(f'路线未经过必打点 {missing}，已启用 okPointList 补齐绕过检查')
+            else:
+                raise TiShiNengError(f'路线未经过必打点 {missing}，请用鼠标把路线画到这些点附近（默认半径 50m）', 200000)
 
         self.middleFacePoints = self._build_middle_face_points(geoData, sumDistance)
         first_lat, first_lon = self._point_latlon(geoData[0], self.isPublic)

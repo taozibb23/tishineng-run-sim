@@ -55,7 +55,7 @@
 <div id="panel">
   <h1>跑步路线绘制</h1>
   <div class="steps">
-    ① 搜索或拖动到学校 → ②（可选）获取学校打卡点 → ③ 在地图上点击拐点描绘路线，新打卡点会按进度出现 →
+    ① 搜索或拖动到学校 → ②（可选）获取学校打卡点，接口返回的全部直接显示 → ③ 在地图上点击拐点描绘路线，按打卡点规划 →
     ④ 勾选是否闭合，填目标距离和配速 → ⑤「保存到项目」→ ⑥ 终端 <code>./start.sh</code> 开始跑步，轨迹来源选 2。
   </div>
 
@@ -81,11 +81,8 @@
       <button id="fetchCp" class="primary">获取打卡点</button>
     </div>
     <div class="cprow">
-      <label>初始显示 <input id="cpInitial" type="number" min="1" max="50" value="1"></label>
-      <label>每次新增 <input id="cpBatch" type="number" min="1" max="50" value="2"></label>
-      <button id="cpNext">下一组</button>
-      <button id="cpAll">全部显示</button>
-      <button id="cpReset">重置进度</button>
+      <label><input type="checkbox" id="cpAuto"> 自动刷新(10秒)</label>
+      <span class="muted">接口返回多少就显示多少，新返回的点会立即画到地图上</span>
     </div>
     <div id="cpStatus" class="muted">先获取打卡点；未授权账号时先在终端 ./start.sh → 2 授权账号。</div>
   </div>
@@ -138,14 +135,16 @@ let pts = [];               // [lat, lng]
 let polyline = null;
 const markerGroup = L.layerGroup().addTo(map);
 let checkpoints = [];
-let cpRevealCount = 0;
+let cpNotice = '';
+let cpFetching = false;
+let cpAutoTimer = null;
 const cpLayer = L.layerGroup().addTo(map);
 
 const $ = (id) => document.getElementById(id);
 const $query = $('query'), $results = $('results'), $distance = $('distance'), $pace = $('pace');
 const $closed = $('closed'), $note = $('note'), $status = $('status');
 const $accountSelect = $('accountSelect'), $runTypeSel = $('runTypeSel');
-const $cpInitial = $('cpInitial'), $cpBatch = $('cpBatch'), $cpStatus = $('cpStatus');
+const $cpAuto = $('cpAuto'), $cpStatus = $('cpStatus');
 
 function hav(a, b) {
   const R = 6371000, p1 = a[0] * Math.PI / 180, p2 = b[0] * Math.PI / 180;
@@ -223,10 +222,6 @@ function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-function revealBatchSize() {
-  return Math.max(1, parseInt($cpBatch.value, 10) || 2);
-}
-
 function segDistM(lat, lon, a, b) {
   const cos = Math.cos(lat * Math.PI / 180);
   const kx = 111320 * cos, ky = 110540;
@@ -252,25 +247,13 @@ function routeHitsCheckpoint(cp) {
   return false;
 }
 
-function updateCheckpointReveal() {
-  if (!checkpoints.length) return;
-  let guard = 0;
-  while (cpRevealCount > 0 && cpRevealCount < checkpoints.length && guard++ < 200) {
-    const shown = checkpoints.slice(0, cpRevealCount);
-    if (!shown.every(cp => routeHitsCheckpoint(cp))) break;
-    cpRevealCount = Math.min(checkpoints.length, cpRevealCount + revealBatchSize());
-  }
-}
-
 function renderCheckpoints() {
   cpLayer.clearLayers();
   if (!checkpoints.length) return;
-  let shownHits = 0;
-  const nShow = Math.min(cpRevealCount, checkpoints.length);
-  for (let i = 0; i < nShow; i++) {
-    const cp = checkpoints[i];
+  let hits = 0;
+  checkpoints.forEach((cp, i) => {
     const hit = routeHitsCheckpoint(cp);
-    if (hit) shownHits++;
+    if (hit) hits++;
     const radius = Number(cp.okRadius) > 0 ? Number(cp.okRadius) : 50;
     const color = hit ? '#1f9d55' : '#d9480f';
     L.circle([cp.lat, cp.lon], {
@@ -284,16 +267,9 @@ function renderCheckpoints() {
     m.bindTooltip('打卡点 ' + (i + 1) + (cp.content ? '：' + cp.content : '') +
       '（' + (hit ? '已到达' : '未到达') + '，半径 ' + radius + 'm）', { permanent: false });
     m.on('click', (ev) => { if (ev.originalEvent) L.DomEvent.stopPropagation(ev.originalEvent); });
-  }
-  let text = '已显示 ' + nShow + '/' + checkpoints.length + ' 个打卡点';
-  if (nShow > 0) text += '，当前已到达 ' + shownHits + '/' + nShow;
-  if (nShow < checkpoints.length && shownHits === nShow) {
-    text += '；下一组会在当前这组全部到达后出现，也可点“下一组”/“全部显示”';
-  } else if (nShow < checkpoints.length) {
-    text += '；沿路线走到当前显示的打卡点后会自动出现下一组';
-  } else {
-    text += '；已全部显示';
-  }
+  });
+  let text = cpNotice + '接口返回的打卡点共 ' + checkpoints.length + ' 个（全部显示），路线已到达 ' + hits + ' 个';
+  if ($cpAuto.checked) text += '；自动刷新已开启';
   $cpStatus.textContent = text;
   $cpStatus.className = 'muted';
 }
@@ -331,13 +307,21 @@ async function loadAccounts() {
   }
 }
 
-async function fetchCheckpoints() {
+function cpKey(cp) {
+  if (cp.id !== null && cp.id !== undefined && cp.id !== '') return 'id:' + cp.id;
+  return 'll:' + Number(cp.lat).toFixed(6) + ',' + Number(cp.lon).toFixed(6);
+}
+
+async function fetchCheckpoints(manual = true) {
   const accountId = Number($accountSelect.value);
   if (!accountId) {
-    $cpStatus.textContent = '没有可用账号：先在终端 ./start.sh → 2 授权账号，再点“刷新账号”。';
-    $cpStatus.className = 'muted err';
+    if (manual) {
+      $cpStatus.textContent = '没有可用账号：先在终端 ./start.sh → 2 授权账号，再点“刷新账号”。';
+      $cpStatus.className = 'muted err';
+    }
     return;
   }
+  if (cpFetching) return;
   let start;
   if (pts.length) {
     start = { lat: pts[0][0], lon: pts[0][1], src: '第1个路线点' };
@@ -345,8 +329,11 @@ async function fetchCheckpoints() {
     const c = map.getCenter();
     start = { lat: c.lat, lon: c.lng, src: '地图中心' };
   }
-  $cpStatus.textContent = '正在获取打卡点（起点使用' + start.src + ' ' + start.lat.toFixed(5) + ',' + start.lon.toFixed(5) + '）...';
-  $cpStatus.className = 'muted';
+  if (manual) {
+    $cpStatus.textContent = '正在获取打卡点（起点使用' + start.src + ' ' + start.lat.toFixed(5) + ',' + start.lon.toFixed(5) + '）...';
+    $cpStatus.className = 'muted';
+  }
+  cpFetching = true;
   try {
     const res = await fetch('/api/checkpoints', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -357,24 +344,52 @@ async function fetchCheckpoints() {
     });
     const data = await res.json();
     if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
-    checkpoints = data.points || [];
-    const initN = Math.max(1, parseInt($cpInitial.value, 10) || 1);
-    cpRevealCount = checkpoints.length ? Math.min(checkpoints.length, initN) : 0;
-    if (checkpoints.length) {
-      fitCheckpointView();
-      let msg = '已获取 ' + checkpoints.length + ' 个打卡点，当前先显示 ' + cpRevealCount + ' 个。';
-      if (data.totalRange) msg += ' 学校最低距离 ' + data.totalRange + ' km。';
-      $cpStatus.textContent = msg;
-      $cpStatus.className = 'muted';
+    const incoming = data.points || [];
+    const merged = checkpoints.slice();
+    let added = 0;
+    incoming.forEach(cp => {
+      const k = cpKey(cp);
+      const idx = merged.findIndex(x => cpKey(x) === k);
+      if (idx >= 0) merged[idx] = cp; else { merged.push(cp); added++; }
+    });
+    checkpoints = merged;
+    let notice = '';
+    if (added > 0) notice += '新增 ' + added + ' 个打卡点；';
+    if (data.totalRange) notice += '学校最低距离 ' + data.totalRange + ' km；';
+    cpNotice = notice;
+    if (manual || added > 0) {
+      if (manual && incoming.length === 0 && checkpoints.length === 0) {
+        $cpStatus.textContent = '接口返回了 0 个打卡点（该跑步类型可能不需要打卡，或起点不在校区范围，换个地图位置再试）。';
+        $cpStatus.className = 'muted err';
+        return;
+      }
+      if (checkpoints.length) fitCheckpointView();
+      redraw();
     } else {
-      $cpStatus.textContent = '接口返回了 0 个打卡点（该跑步类型可能不需要打卡，或起点不在校区范围，换个地图位置再试）。';
+      renderCheckpoints();
+    }
+  } catch (e) {
+    if (manual) {
+      $cpStatus.textContent = '获取打卡点失败：' + e.message;
       $cpStatus.className = 'muted err';
     }
-    redraw();
-  } catch (e) {
-    $cpStatus.textContent = '获取打卡点失败：' + e.message;
-    $cpStatus.className = 'muted err';
+  } finally {
+    cpFetching = false;
   }
+}
+
+function updateAutoRefresh() {
+  if ($cpAuto.checked) {
+    if (!cpAutoTimer) {
+      cpAutoTimer = setInterval(() => {
+        if ($accountSelect.value) fetchCheckpoints(false);
+      }, 10000);
+    }
+  } else if (cpAutoTimer) {
+    clearInterval(cpAutoTimer);
+    cpAutoTimer = null;
+  }
+  renderCheckpoints();
 }
 
 function redraw() {
@@ -420,7 +435,6 @@ function redraw() {
     hint = '在地图上点击添加拐点；点错可点击圆点删除，或按“撤销”。';
   }
   $('lengthHint').textContent = hint;
-  updateCheckpointReveal();
   renderCheckpoints();
 }
 
@@ -546,22 +560,8 @@ $('pace').addEventListener('blur', () => {
 });
 
 $('reloadAccounts').onclick = loadAccounts;
-$('fetchCp').onclick = fetchCheckpoints;
-$('cpNext').onclick = () => {
-  if (!checkpoints.length) return;
-  cpRevealCount = Math.min(checkpoints.length, cpRevealCount + revealBatchSize());
-  redraw();
-};
-$('cpAll').onclick = () => {
-  if (!checkpoints.length) return;
-  cpRevealCount = checkpoints.length;
-  redraw();
-};
-$('cpReset').onclick = () => {
-  if (!checkpoints.length) return;
-  cpRevealCount = Math.min(checkpoints.length, Math.max(1, parseInt($cpInitial.value, 10) || 1));
-  redraw();
-};
+$('fetchCp').onclick = () => fetchCheckpoints(true);
+$cpAuto.addEventListener('change', updateAutoRefresh);
 
 redraw();
 loadAccounts();
