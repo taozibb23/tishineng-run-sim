@@ -24,18 +24,23 @@
 
 ## 使用方法
 
-### 1. 鼠标画轨迹
-
-打开 `route_draw.html`（Leaflet 资源已在 `vendor/leaflet/`）：
-
-1. 点击地图添加轨迹点，点错可点圆点删除或按“撤销上一点”；
-2. 终点接近起点时勾选“闭合环路”；
-3. 点击“导出 GPX”得到 `route_xxx.gpx`。
-
-命令行预览/生成上传 JSON：
+### 1. 在电脑地图上画轨迹
 
 ```bash
-python3 tsn_path_sim.py --gpx route_xxx.gpx --distance 3 --pace 6:00 --out run.json
+python3 route_map_server.py
+# 打开 http://127.0.0.1:8090/route_draw.html
+```
+
+1. 搜索学校/地点或拖动地图到学校；
+2. 点击地图添加轨迹点，点错可点圆点删除或按“撤销上一点”；
+3. 勾选/取消“闭合环路”；
+4. 左侧填写目标距离（km）和配速（分:秒/km）；
+5. 点“保存到项目”写入 `routes/latest.json`（或下载 JSON/GPX）。
+
+命令行预览/生成上传 JSON（JSON 自带距离和配速）：
+
+```bash
+python3 tsn_path_sim.py --gpx routes/latest.json --out run.json
 python3 validate_run_json.py run.json
 ```
 

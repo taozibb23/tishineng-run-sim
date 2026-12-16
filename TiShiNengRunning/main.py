@@ -18,6 +18,7 @@ from models import TsnAccount_Model
 from services.tsnSchool.tsnSchoolDao import getSchoolListDao, addOrUpdateSchool
 from tsnClient import tsnPasswordAuthServer, getTsnClientById
 from tsnRunServer import TsnRunServer, TsnRunType
+from realistic_track import load_route_meta
 from spiderServer import startSpider
 
 
@@ -343,11 +344,71 @@ class TsnCliManager:
                     print("❌ 请输入有效的数字")
                     return
 
-                # 3. Input distance
+                # 3. Route source (auto loop or drawn GPX/JSON file)
+                print("\n请选择轨迹来源:")
+                print("-" * 60)
+                print("1. 自动生成闭合轨迹（输入起点经纬度）")
+                print("2. 导入鼠标绘制/GPX/JSON 文件")
+                route_file = None
+                route_meta = {}
+                start_lat = start_lon = None
+                try:
+                    route_choice = input("请输入编号 (默认1): ").strip() or "1"
+                    if route_choice == "2":
+                        from pathlib import Path
+                        project_root = Path(__file__).resolve().parent.parent
+                        latest = project_root / "routes" / "latest.json"
+                        prompt = "请输入 GPX/JSON 文件路径"
+                        if latest.is_file():
+                            prompt += "（直接回车使用 routes/latest.json）"
+                        prompt += ": "
+                        route_file = input(prompt).strip().strip('"\'')
+                        if not route_file and latest.is_file():
+                            route_file = str(latest)
+                        if not route_file:
+                            print("❌ 路径为空")
+                            return
+                        candidate = Path(route_file)
+                        if not candidate.is_file() and (project_root / route_file).is_file():
+                            candidate = project_root / route_file
+                        if not candidate.is_file():
+                            print("❌ 文件不存在")
+                            return
+                        route_file = str(candidate)
+                        route_meta = load_route_meta(route_file)
+                        if route_meta:
+                            info = []
+                            if route_meta.get('distance_km') is not None:
+                                info.append(f"距离 {route_meta['distance_km']} km")
+                            if route_meta.get('pace_sec_per_km') is not None:
+                                p = float(route_meta['pace_sec_per_km'])
+                                info.append(f"配速 {int(p // 60)}:{int(round(p % 60)):02d}/km")
+                            print("已读取路线配置: " + ("，".join(info) if info else "（没有距离/配速）"))
+                    else:
+                        lat_s = input("请输入起点纬度（例如 31.2304）: ").strip()
+                        lon_s = input("请输入起点经度（例如 121.4737）: ").strip()
+                        start_lat = float(lat_s)
+                        start_lon = float(lon_s)
+                        if not (-90 <= start_lat <= 90 and -180 <= start_lon <= 180):
+                            print("❌ 经纬度超出范围")
+                            return
+                except ValueError:
+                    print("❌ 坐标格式无效")
+                    return
+
+                # 4. Input distance (JSON route config can fill default)
+                default_distance = route_meta.get('distance_km')
                 print("\n" + "-" * 60)
                 try:
-                    distance_str = input("请输入跑步距离(公里，例如: 2.5): ").strip()
-                    distance = float(distance_str)
+                    if default_distance is not None:
+                        dist_prompt = f"请输入跑步距离(公里，直接回车使用路线配置 {default_distance}): "
+                    else:
+                        dist_prompt = "请输入跑步距离(公里，例如: 2.5): "
+                    distance_str = input(dist_prompt).strip()
+                    if not distance_str and default_distance is not None:
+                        distance = float(default_distance)
+                    else:
+                        distance = float(distance_str)
 
                     if distance <= 0:
                         print("❌ 距离必须大于0")
@@ -363,37 +424,14 @@ class TsnCliManager:
                     print("❌ 请输入有效的数字")
                     return
 
-                # 3.5 Route source: generated loop or mouse-drawn GPX (never history records)
-                print("\n请选择轨迹来源:")
-                print("-" * 60)
-                print("1. 自动生成闭合轨迹（输入起点经纬度）")
-                print("2. 导入鼠标绘制/GPX 文件")
-                route_file = None
-                start_lat = start_lon = None
-                try:
-                    route_choice = input("请输入编号 (默认1): ").strip() or "1"
-                    if route_choice == "2":
-                        route_file = input("请输入 GPX/JSON 文件路径: ").strip().strip('"\'')
-                        if not route_file:
-                            print("❌ 路径为空")
-                            return
-                        from pathlib import Path
-                        if not Path(route_file).is_file():
-                            print("❌ 文件不存在")
-                            return
-                    else:
-                        lat_s = input("请输入起点纬度（例如 31.2304）: ").strip()
-                        lon_s = input("请输入起点经度（例如 121.4737）: ").strip()
-                        start_lat = float(lat_s)
-                        start_lon = float(lon_s)
-                        if not (-90 <= start_lat <= 90 and -180 <= start_lon <= 180):
-                            print("❌ 经纬度超出范围")
-                            return
-                except ValueError:
-                    print("❌ 坐标格式无效")
-                    return
-
-                pace_input = input("请输入目标配速(分:秒/km，留空随机 5:30-6:30): ").strip()
+                # 5. Pace (JSON route config can fill default)
+                default_pace = route_meta.get('pace_sec_per_km')
+                if default_pace is not None:
+                    dp = float(default_pace)
+                    pace_prompt = f"请输入目标配速(分:秒/km，直接回车使用路线配置 {int(dp // 60)}:{int(round(dp % 60)):02d}): "
+                else:
+                    pace_prompt = "请输入目标配速(分:秒/km，留空随机 5:30-6:30): "
+                pace_input = input(pace_prompt).strip()
                 pace_sec = None
                 if pace_input:
                     try:
@@ -407,15 +445,17 @@ class TsnCliManager:
                     except ValueError:
                         print("❌ 配速格式无效")
                         return
+                elif default_pace is not None:
+                    pace_sec = float(default_pace)
 
-                # 4. Confirm and start running
+                # 6. Confirm and start running
                 print("\n" + "=" * 60)
                 print("跑步任务信息:")
                 print(f"  账号: {selected_account.username}")
                 print(f"  学校: {selected_account.school.school_name}")
                 print(f"  类型: {run_type_name_map[run_choice]}")
                 print(f"  距离: {distance}km")
-                print(f"  轨迹来源: {'GPX: ' + route_file if route_file else '自动生成闭环'}")
+                print(f"  轨迹来源: {'路线文件: ' + route_file if route_file else '自动生成闭环'}")
                 print(f"  配速: {('%.2f min/km' % (pace_sec / 60)) if pace_sec else '随机 5:30-6:30'}")
                 print("=" * 60)
 

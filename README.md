@@ -33,7 +33,7 @@
 
 - 三种跑步类型：晨跑 / 阳光跑 / 自由跑（沿用上游）；
 - 自动生成平滑闭合环路，支持指定距离与配速；
-- 鼠标绘制 GPX 路线，简化后平滑并按目标距离生成跑步数据；
+- 电脑浏览器地图点选路线（可搜索学校、自定义距离和配速并保存到项目）；
 - 约 1Hz 采样、轻微时间抖动与偶发丢点；
 - AR(1) 横向 GPS 噪声，轨迹不会精确贴合规划线；
 - 速度带自相关、起步热身、慢走段和转弯限速；
@@ -52,19 +52,36 @@
 pip install -r TiShiNengRunning/requirements.txt
 ```
 
-### 1. 鼠标绘制路线
+### 1. 在电脑地图上画路线
 
-浏览器打开 `route_draw.html`（Leaflet 已放在 `vendor/leaflet/`，地图瓦片需联网）：
+```bash
+python3 route_map_server.py
+# 浏览器打开终端打印的地址，默认是 http://127.0.0.1:8090/route_draw.html
+```
 
-1. 点击地图添加点；
-2. 勾选“闭合环路”；
-3. 导出 `route_xxx.gpx`。
+地图页面（OpenStreetMap，需联网；Leaflet 已放在 `vendor/leaflet/`）：
+
+1. 搜索框输入学校/地点，或直接拖动地图到学校；
+2. 在地图上点击拐点描路线，点错可点圆点删除或“撤销”；
+3. 勾选/取消“闭合环路”；
+4. 在左侧填写**目标距离（公里）**和**目标配速（分:秒/公里）**；
+5. 点“保存到项目”，会写入 `routes/latest.json`（同时保存对应 GPX）。也可以点“下载 JSON/GPX”。
+
+页面会实时显示已画折线长度，并提示：闭合路线目标距离更大时会多圈累计，开放路线会沿原路折返累计。
 
 ### 2. 生成并校验轨迹
 
+地图导出的 JSON 带距离和配速，`tsn_path_sim.py` 可以直接读取：
+
+```bash
+python3 tsn_path_sim.py --gpx routes/latest.json --out run.json
+python3 validate_run_json.py run.json
+```
+
+GPX 或手动指定参数也可以：
+
 ```bash
 python3 tsn_path_sim.py --gpx route_xxx.gpx --distance 3 --pace 6:00 --out run.json
-python3 validate_run_json.py run.json
 ```
 
 自动生成模式：
@@ -85,12 +102,12 @@ cd ~/Foray_project/tishineng-run-sim
 
 1. `1` 更新学校列表（首次或学校有变化时）；
 2. `2` 授权账号（选择学校、输入账号密码）；
-3. `3` 开始跑步（选择账号 → 跑步类型 → 距离 → 轨迹来源 → 配速 → `y` 确认）。
+3. `3` 开始跑步（选择账号 → 跑步类型 → 轨迹来源 → 距离 → 配速 → `y` 确认）。
 
-“开始跑步”确认后才会进入跑步任务，并提示：
+轨迹来源选 `2` 时，如果地图页保存过 `routes/latest.json`，路径提示处**直接回车**即可使用；距离和配速提示处也**直接回车**会采用地图页里填的值，手动输入新数字则覆盖。
 
-- 轨迹来源：自动生成（输入起点经纬度）或导入 GPX；
-- 目标配速：例如 `6:00`，留空则在 5:30–6:30/km 内随机。
+- 轨迹来源：`1` 自动生成（输入起点经纬度）或 `2` 导入地图保存的 GPX/JSON；
+- 目标距离 / 配速：直接按提示输入，JSON 路线可回车采用页面配置。
 
 确认开始后，终端会打印实时人脸抓拍地址（形如 `http://192.168.x.x:8765/`）：
 
@@ -129,7 +146,8 @@ cd ~/Foray_project/tishineng-run-sim
 ├── NOTICE.md
 ├── LICENSE
 ├── RUN_TRACK_README.md          # 详细改动说明与用法
-├── route_draw.html              # 鼠标绘制路线
+├── route_draw.html              # 电脑地图点选路线、距离/配速
+├── route_map_server.py          # 启动地图页并把路线保存到 routes/
 ├── tsn_path_sim.py              # 生成轨迹 JSON
 ├── simulate_run.py              # 直接导出 GPX
 ├── validate_run_json.py         # 轨迹自洽校验

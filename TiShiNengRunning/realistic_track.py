@@ -240,6 +240,41 @@ def load_route_file(path):
     return pts, closed
 
 
+def load_route_meta(path):
+    """读取 route_draw.html 导出的 JSON 中的距离与配速信息。"""
+    if not str(path).lower().endswith('.json'):
+        return {}
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    meta = {}
+    if data.get('distance_km') is not None:
+        try:
+            meta['distance_km'] = float(data['distance_km'])
+        except (TypeError, ValueError):
+            pass
+    if data.get('pace_sec_per_km') is not None:
+        try:
+            meta['pace_sec_per_km'] = float(data['pace_sec_per_km'])
+        except (TypeError, ValueError):
+            pass
+    if 'pace_sec_per_km' not in meta and data.get('pace') is not None:
+        try:
+            pace = str(data['pace']).strip()
+            if ':' in pace:
+                mm, ss = pace.split(':', 1)
+                meta['pace_sec_per_km'] = int(mm) * 60 + float(ss)
+            else:
+                meta['pace_sec_per_km'] = float(pace) * 60.0
+        except (TypeError, ValueError):
+            pass
+    return meta
+
+
 def generate_auto_route(lat, lon, target_distance_m, seed=None):
     """生成一条不规则的平滑闭合环路；环路周长取 450~800m，超过部分跑多圈。"""
     rng = random.Random(seed)
