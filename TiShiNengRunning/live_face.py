@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
 import threading
 import time
@@ -43,6 +44,7 @@ CAPTURE_HTML = r"""<!doctype html>
   #fallback p { font-size: 13px; color: #b6c4d6; line-height: 1.6; }
   #msg { min-height: 24px; margin-top: 12px; color: #7cc4ff; font-size: 14px; text-align: center; }
   .hint { color: #8b9bb0; font-size: 12px; line-height: 1.7; margin-top: 14px; }
+  .auto { display: flex; align-items: center; gap: 6px; margin: 10px 0 0; color: #b6c4d6; font-size: 13px; }
 </style>
 </head>
 <body>
@@ -54,6 +56,7 @@ CAPTURE_HTML = r"""<!doctype html>
   <div id="preview">
     <video id="video" playsinline muted autoplay></video>
     <button id="shoot" disabled>拍摄并上传</button>
+    <label class="auto"><input id="autoShoot" type="checkbox" checked> 自动抓拍（提示后约 3 秒自动拍摄）</label>
     <label class="filebtn secondary">上传已有照片
       <input id="filePick" type="file" accept="image/*" disabled>
     </label>
@@ -69,7 +72,7 @@ CAPTURE_HTML = r"""<!doctype html>
   <div id="msg"></div>
   <p class="hint">
     保持本页打开。程序在开始、中途、结束人脸校验时会发出请求，页面顶部会变绿并提示拍摄。<br>
-    中途人脸请求会提前约 20 秒出现，看到提示后请正对镜头拍一张。
+    中途人脸请求会提前约 20 秒出现；勾选自动抓拍后会倒计时约 3 秒自动拍一张，也可以手动点“拍摄并上传”。
   </p>
 </div>
 <script>
@@ -77,6 +80,10 @@ let currentReq = null;
 let stream = null;
 let cameraReady = false;
 let demoMode = false;
+let uploading = false;
+let autoScheduledReq = null;
+let autoDeadline = 0;
+let autoShotDone = false;
 
 const promptEl = document.getElementById('prompt');
 const previewEl = document.getElementById('preview');
@@ -85,6 +92,7 @@ const videoEl = document.getElementById('video');
 const shootBtn = document.getElementById('shoot');
 const fileInput = document.getElementById('fileCapture');
 const filePick = document.getElementById('filePick');
+const autoShootEl = document.getElementById('autoShoot');
 const demoBanner = document.getElementById('demoBanner');
 const msgEl = document.getElementById('msg');
 
@@ -110,7 +118,8 @@ async function initCamera() {
 }
 
 async function uploadBlob(blob) {
-  if (!currentReq) return;
+  if (!currentReq || uploading) return;
+  uploading = true;
   shootBtn.disabled = true;
   fileInput.disabled = true;
   filePick.disabled = true;
@@ -130,6 +139,7 @@ async function uploadBlob(blob) {
     fileInput.disabled = false;
     filePick.disabled = false;
   }
+  uploading = false;
   poll();
 }
 
@@ -169,10 +179,30 @@ async function poll() {
     const req = pending[0] || null;
     if (req) {
       const name = ({ 0: '演示拍照', 1: '开始人脸', 2: '中途人脸', 3: '结束人脸' })[req.faceType] || '人脸';
-      promptEl.textContent = '现在请拍摄：' + name;
-      promptEl.className = 'active';
+      if (!currentReq || currentReq.id !== req.id) {
+        autoScheduledReq = null;
+        autoDeadline = 0;
+        autoShotDone = false;
+      }
       currentReq = req;
       document.title = '请拍摄 ' + name;
+      let promptText = '现在请拍摄：' + name;
+      if (cameraReady && autoShootEl.checked && !uploading && !autoShotDone) {
+        if (autoScheduledReq !== req.id) {
+          autoScheduledReq = req.id;
+          autoDeadline = Date.now() + 3000;
+        }
+        const remain = autoDeadline - Date.now();
+        if (remain <= 0) {
+          autoShotDone = true;
+          promptText = '正在自动抓拍：' + name;
+          shoot();
+        } else {
+          promptText = '请正对镜头，' + Math.ceil(remain / 1000) + ' 秒后自动抓拍：' + name;
+        }
+      }
+      promptEl.textContent = promptText;
+      promptEl.className = 'active';
       shootBtn.disabled = !cameraReady;
       fileInput.disabled = false;
       filePick.disabled = false;
@@ -180,6 +210,9 @@ async function poll() {
       promptEl.textContent = '暂时没有拍照请求，保持页面打开...';
       promptEl.className = 'idle';
       currentReq = null;
+      autoScheduledReq = null;
+      autoDeadline = 0;
+      autoShotDone = false;
       document.title = '体适能人脸抓拍';
       shootBtn.disabled = true;
       fileInput.disabled = true;
@@ -265,6 +298,12 @@ class LiveFaceCapture:
             print("  " + u, flush=True)
         print("开始/中途/结束人脸时会提示拍照；TSN_FACE_SOURCE=profile 可切回档案照。", flush=True)
         print("=" * 62 + "\n", flush=True)
+        if not self.demo and os.environ.get("TSN_OPEN_BROWSER", "1").lower() not in ("0", "false", "no", "off"):
+            try:
+                import webbrowser
+                webbrowser.open(urls[0])
+            except Exception:
+                pass
         return urls
 
     def urls(self):
