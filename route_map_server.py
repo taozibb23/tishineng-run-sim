@@ -5,8 +5,8 @@
 打开 http://127.0.0.1:8090/route_draw.html 后：
 - 搜索/拖动到学校，点击地图描路线；
 - 填目标距离与配速，点“保存到项目”；
-- 服务会把路线保存为 routes/route_YYYYMMDD_HHMMSS.json 和 routes/latest.json，
-  之后在主程序选“轨迹来源 2”，直接回车即可使用最新路线。
+- 服务会把路线保存为 routes/route_YYYYMMDD_HHMMSS.json 和 routes/latest.json；
+  主程序“开始跑步”会自动打开本页并等待保存，保存后自动继续。
 """
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ import math
 import os
 import socket
 import sys
+import threading
 import time
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -270,6 +271,24 @@ class Handler(SimpleHTTPRequestHandler):
             "latest": "routes/latest.json",
             "distance_km": payload["distance_km"], "pace": payload["pace"],
         })
+
+
+def start_background_server(host="127.0.0.1", port=8090):
+    """在当前进程内启动地图服务线程；主程序退出时线程一起结束。返回 (httpd, port)。"""
+    httpd = None
+    chosen = None
+    for p in range(int(port), int(port) + 20):
+        try:
+            httpd = ThreadingHTTPServer((host, p), Handler)
+            chosen = p
+            break
+        except OSError:
+            continue
+    if httpd is None:
+        return None, None
+    thread = threading.Thread(target=httpd.serve_forever, name="tsn-map-server", daemon=True)
+    thread.start()
+    return httpd, chosen
 
 
 def main():

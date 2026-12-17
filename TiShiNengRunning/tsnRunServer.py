@@ -348,6 +348,34 @@ class TsnRunServer:
         except Exception as e:
             logger.warning(f"写入实时打卡点文件失败: {e}")
 
+    def _write_live_run(self, geo, status="running"):
+        try:
+            if not geo:
+                return
+            track = []
+            for p in geo:
+                lat, lon = self._point_latlon(p, self.isPublic)
+                ts = p['t'] if self.isPublic else p['time']
+                track.append({'lat': lat, 'lon': lon, 't': int(ts)})
+            data = {
+                'timestamp': int(time.time() * 1000),
+                'account_id': int(self.accountId),
+                'run_type': int(self.logRunType.value),
+                'status': status,
+                'start': track[0]['t'],
+                'end': track[-1]['t'],
+                'track': track,
+                'checkpoints': normalize_checkpoints(self.pointList or []),
+                'middle_faces': getattr(self, 'middleFacePoints', []),
+            }
+            path = Path(__file__).resolve().parent.parent / 'routes' / 'live_run.json'
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name('live_run.json.tmp')
+            tmp.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
+            os.replace(str(tmp), str(path))
+        except Exception as e:
+            logger.warning(f'写入实时跑步文件失败: {e}')
+
     async def _fetch_latest_points(self):
         try:
             if self.isPublic:
@@ -839,7 +867,11 @@ class TsnRunServer:
             if wait_s > 0:
                 await asyncio.sleep(wait_s)
             await self.uploadFace(coordinates=f"{first_lat},{first_lon}", faceType=1)
-        await self.uploadRunPath(geoData, stepList, sumDistance)
+        self._write_live_run(geoData, 'running')
+        try:
+            await self.uploadRunPath(geoData, stepList, sumDistance)
+        finally:
+            self._write_live_run(geoData, 'finished')
 
     async def startRunHandle(self):
         logger.info("开始运行")

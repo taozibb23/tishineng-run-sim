@@ -40,6 +40,9 @@
   #cpStatus.err, #cpStatus.muted.err { color: #b42318; }
   .cpbox { margin: 12px 0; padding: 10px; background: #fff; border: 1px solid #dce3ec; border-radius: 8px; }
   .cpbox h2 { font-size: 14px; margin: 0 0 6px; }
+  .livebox { margin: 12px 0; padding: 10px; background: #fff; border: 1px solid #b9d7c4; border-radius: 8px; }
+  .livebox h2 { font-size: 14px; margin: 0 0 6px; }
+  #liveStatus { font-size: 13px; line-height: 1.7; color: #14613b; word-break: break-all; }
   .cprow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 0; }
   .cprow select { flex: 1; min-width: 140px; padding: 6px 8px; border: 1px solid #c5d0dd; border-radius: 6px; font-size: 13px; background: #fff; }
   .cprow input[type=number] { width: 58px; padding: 5px 6px; border: 1px solid #c5d0dd; border-radius: 6px; font-size: 13px; }
@@ -55,8 +58,8 @@
 <div id="panel">
   <h1>跑步路线绘制</h1>
   <div class="steps">
-    ① 搜索或拖动到学校 → ②（可选）获取学校打卡点，接口返回的全部直接显示 → ③ 在地图上点击拐点描绘路线，按打卡点规划 →
-    ④ 勾选是否闭合，填目标距离和配速 → ⑤「保存到项目」→ ⑥ 终端 <code>./start.sh</code> 开始跑步，轨迹来源选 2。
+    主程序开始跑步时会自动打开本页。先搜索/拖动到学校，可获取打卡点 → 在地图上点击拐点描绘路线 → 填距离和配速 → 点「保存到项目」，终端会自动继续。
+    跑步过程中本页实时显示实际轨迹、当前位置和打卡点（页面保持打开即可）。
   </div>
 
   <div class="search">
@@ -85,6 +88,11 @@
       <span class="muted">接口返回多少就显示多少，新返回的点会立即画到地图上</span>
     </div>
     <div id="cpStatus" class="muted">先获取打卡点；未授权账号时先在终端 ./start.sh → 2 授权账号。</div>
+  </div>
+
+  <div class="livebox">
+    <h2>实时跑步</h2>
+    <div id="liveStatus">暂未开始，画好路线后点“保存到项目”。</div>
   </div>
 
   <div class="field">
@@ -126,10 +134,28 @@
 <script src="vendor/leaflet/leaflet.js"></script>
 <script>
 const DEFAULT_CENTER = [39.9042, 116.4074];
+const urlParams = new URLSearchParams(location.search);
 const map = L.map('map').setView(DEFAULT_CENTER, 15);
 L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
   maxZoom: 19, attribution: '&copy; OpenStreetMap contributors'
 }).addTo(map);
+try {
+  const qLat = Number(urlParams.get('lat')), qLon = Number(urlParams.get('lon'));
+  if (Number.isFinite(qLat) && Number.isFinite(qLon)) {
+    map.setView([qLat, qLon], 16);
+  } else {
+    const saved = JSON.parse(localStorage.getItem('tsnMapView') || 'null');
+    if (saved && Number.isFinite(saved.lat) && Number.isFinite(saved.lng)) {
+      map.setView([saved.lat, saved.lng], Number(saved.zoom) || 15);
+    }
+  }
+} catch (e) {}
+map.on('moveend', () => {
+  try {
+    const c = map.getCenter();
+    localStorage.setItem('tsnMapView', JSON.stringify({ lat: c.lat, lng: c.lng, zoom: map.getZoom() }));
+  } catch (e) {}
+});
 
 let pts = [];               // [lat, lng]
 let polyline = null;
@@ -139,6 +165,12 @@ let cpNotice = '';
 let cpFetching = false;
 let cpAutoTimer = null;
 const cpLayer = L.layerGroup().addTo(map);
+const liveLayer = L.layerGroup().addTo(map);
+let liveRun = null;
+let liveActive = false;
+let liveCum = [];
+let liveKey = '';
+let liveFitKey = '';
 
 const $ = (id) => document.getElementById(id);
 const $query = $('query'), $results = $('results'), $distance = $('distance'), $pace = $('pace');
@@ -249,6 +281,7 @@ function routeHitsCheckpoint(cp) {
 
 function renderCheckpoints() {
   cpLayer.clearLayers();
+  if (liveActive) return;
   if (!checkpoints.length) return;
   let hits = 0;
   checkpoints.forEach((cp, i) => {
@@ -313,6 +346,7 @@ function cpKey(cp) {
 }
 
 async function fetchCheckpoints(manual = true) {
+  if (liveActive) return;
   const accountId = Number($accountSelect.value);
   if (!accountId) {
     if (manual) {
@@ -384,6 +418,7 @@ function mergeIncomingCheckpoints(incoming) {
 }
 
 async function pollLiveCheckpoints() {
+  if (liveActive) return;
   if (!$accountSelect.value) return;
   try {
     const res = await fetch('/routes/live_checkpoints.json?ts=' + Date.now(), { cache: 'no-store' });
@@ -402,6 +437,120 @@ async function pollLiveCheckpoints() {
     }
   } catch (e) {
     // 运行程序还没写实时文件时忽略
+  }
+}
+
+function liveIndexAt(track, nowMs) {
+  if (!track.length) return 0;
+  if (nowMs <= track[0].t) return 0;
+  let lo = 0, hi = track.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (Number(track[mid].t) <= nowMs) lo = mid; else hi = mid - 1;
+  }
+  return lo;
+}
+
+function clearLiveRun() {
+  if (!liveActive && !liveRun) return;
+  liveActive = false;
+  liveRun = null;
+  liveCum = [];
+  liveKey = '';
+  liveFitKey = '';
+  liveLayer.clearLayers();
+  const el = document.getElementById('liveStatus');
+  if (el) el.textContent = '等待跑步开始...';
+  if (polyline) polyline.setStyle({ color: '#1769e0', weight: 4, opacity: 0.9 });
+  renderCheckpoints();
+}
+
+function renderLiveRun() {
+  liveLayer.clearLayers();
+  if (!liveRun || !Array.isArray(liveRun.track) || !liveRun.track.length) return;
+  const track = liveRun.track;
+  const key = String(liveRun.account_id) + ':' + String(liveRun.start) + ':' + String(track.length);
+  if (liveKey !== key) {
+    liveCum = [0];
+    for (let i = 1; i < track.length; i++) {
+      liveCum.push(liveCum[i - 1] + hav([track[i - 1].lat, track[i - 1].lon], [track[i].lat, track[i].lon]));
+    }
+    liveKey = key;
+  }
+  const idx = liveIndexAt(track, Date.now());
+  const ll = track.map(p => [p.lat, p.lon]);
+  L.polyline(ll, { color: '#8296b2', weight: 3, opacity: 0.45 }).addTo(liveLayer);
+  if (idx > 0) {
+    L.polyline(ll.slice(0, idx + 1), { color: '#119a57', weight: 5, opacity: 0.95 }).addTo(liveLayer);
+  }
+  const cur = track[idx];
+  L.circleMarker([cur.lat, cur.lon], {
+    radius: 7, color: '#ffffff', weight: 2, fillColor: '#119a57', fillOpacity: 1
+  }).addTo(liveLayer).bindTooltip('当前位置');
+
+  const cps = liveRun.checkpoints || [];
+  let hitCount = 0;
+  cps.forEach((cp, i) => {
+    const radius = Number(cp.okRadius) > 0 ? Number(cp.okRadius) : 50;
+    let hit = false;
+    for (let j = 0; j <= idx; j++) {
+      if (hav([track[j].lat, track[j].lon], [cp.lat, cp.lon]) <= radius) { hit = true; break; }
+    }
+    if (hit) hitCount++;
+    const color = hit ? '#1f9d55' : '#d9480f';
+    L.circle([cp.lat, cp.lon], {
+      radius: radius, color: color, weight: 1, opacity: 0.55,
+      fillColor: color, fillOpacity: 0.06, interactive: false
+    }).addTo(liveLayer);
+    L.circleMarker([cp.lat, cp.lon], {
+      radius: 8, color: '#ffffff', weight: 2, fillColor: color, fillOpacity: 1
+    }).addTo(liveLayer).bindTooltip(
+      '打卡点 ' + (i + 1) + (cp.content ? '：' + cp.content : '') + '（' + (hit ? '已到达' : '未到达') + '）'
+    );
+  });
+
+  const total = liveCum[liveCum.length - 1] || 0;
+  const done = liveCum[idx] || 0;
+  const el = document.getElementById('liveStatus');
+  if (el) {
+    const state = liveRun.status === 'finished' ? '跑步已结束' : '跑步中';
+    el.textContent = state + '：已跑 ' + fmtDist(done) + ' / ' + fmtDist(total) +
+      '，打卡点已到达 ' + hitCount + '/' + cps.length + '（每秒更新）';
+  }
+  $cpStatus.textContent = '实时跑步：本次实际打卡点 ' + cps.length + ' 个，已到达 ' + hitCount + ' 个。';
+  $cpStatus.className = 'muted';
+}
+
+async function pollLiveRun() {
+  if (!$accountSelect.value) return;
+  try {
+    const res = await fetch('/routes/live_run.json?ts=' + Date.now(), { cache: 'no-store' });
+    if (!res.ok) { clearLiveRun(); return; }
+    const data = await res.json();
+    const same = data && String(data.account_id) === String($accountSelect.value) &&
+      Number(data.run_type) === Number($runTypeSel.value);
+    const liveEnd = Number(data.end || 0);
+    const recent = data && ((data.status === 'running' && Date.now() <= liveEnd + 5 * 60 * 1000) ||
+      (data.status === 'finished' && Date.now() <= liveEnd + 10 * 60 * 1000));
+    if (!same || !recent) { clearLiveRun(); return; }
+    liveRun = data;
+    if (!liveActive) {
+      liveActive = true;
+      cpLayer.clearLayers();
+      checkpoints = data.checkpoints || [];
+      cpNotice = '实时显示本次跑步的实际打卡点；';
+      liveKey = '';
+      if (polyline) polyline.setStyle({ opacity: 0.25, weight: 2 });
+    }
+    const fitKey = String(data.account_id) + ':' + String(data.start);
+    if (liveFitKey !== fitKey && data.track && data.track.length) {
+      const ll = data.track.map(p => [p.lat, p.lon]);
+      map.fitBounds(L.latLngBounds(ll).pad(0.2), { maxZoom: 17 });
+      liveFitKey = fitKey;
+    }
+    renderLiveRun();
+  } catch (e) {
+    // 实时文件暂时不存在/网络抖动时保持现状
   }
 }
 
@@ -470,6 +619,7 @@ $pace.addEventListener('input', () => { $status.textContent = ''; });
 $closed.addEventListener('change', redraw);
 
 map.on('click', (e) => {
+  if (liveActive) return;
   pts.push([e.latlng.lat, e.latlng.lng]);
   redraw();
 });
@@ -555,7 +705,7 @@ $('downloadJson').onclick = () => {
   if (!payload) return;
   const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 12);
   download('route_' + stamp + '.json', JSON.stringify(payload, null, 2), 'application/json');
-  $status.textContent = '已下载含距离/配速的 JSON。可在终端 start.sh → 轨迹来源选 2 时填写该文件路径。';
+  $status.textContent = '已下载含距离/配速的 JSON（离线备份）。主程序开始跑步时会自动打开本页，画好并点“保存到项目”即可。';
   $status.className = '';
 };
 
@@ -573,7 +723,7 @@ $('save').onclick = async () => {
     });
     const data = await res.json();
     if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
-    $status.textContent = '已保存到项目：\n' + data.json + '\n（同时更新 routes/latest.json）\n\n终端操作：./start.sh → 3 开始跑步 → 轨迹来源选 2 → 直接回车使用最新路线；距离/配速提示直接回车即用本页数值。';
+    $status.textContent = '已保存到项目：\n' + data.json + '\n（同时更新 routes/latest.json）\n\n主程序检测到保存后会自动继续；距离/配速提示直接回车即用本页数值。';
     $status.className = '';
   } catch (e) {
     $status.textContent = '保存失败：' + e.message + '\n请用 python3 route_map_server.py 启动本页，或改用“下载 JSON/GPX”。';
@@ -591,7 +741,20 @@ $('fetchCp').onclick = () => fetchCheckpoints(true);
 $cpAuto.addEventListener('change', updateAutoRefresh);
 
 redraw();
-loadAccounts();
+(async function initPage() {
+  const wantedType = urlParams.get('run_type');
+  if (wantedType) $runTypeSel.value = wantedType;
+  await loadAccounts();
+  const wantedAccount = urlParams.get('account_id');
+  if (wantedAccount && Array.from($accountSelect.options).some(o => o.value === String(wantedAccount))) {
+    $accountSelect.value = String(wantedAccount);
+  }
+  if (urlParams.get('auto_cp') === '1' && $accountSelect.value) {
+    fetchCheckpoints(false);
+  }
+  pollLiveRun();
+})();
+setInterval(pollLiveRun, 1000);
 setInterval(pollLiveCheckpoints, 3000);
 </script>
 </body>

@@ -5,7 +5,14 @@ TiShiNeng SDK Command Line Management System
 Provides school updates, account authorization, and running tasks
 """
 import asyncio
+import json
+import os
+import sys
+import time
+import urllib.request
 import uuid
+import webbrowser
+from pathlib import Path
 
 import httpx
 from loguru import logger
@@ -20,6 +27,32 @@ from tsnClient import tsnPasswordAuthServer, getTsnClientById
 from tsnRunServer import TsnRunServer, TsnRunType
 from realistic_track import load_route_meta
 from spiderServer import startSpider
+
+def _project_root():
+    return Path(__file__).resolve().parent.parent
+
+
+def _map_port_alive(port):
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/accounts", timeout=0.8) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
+def ensure_map_server():
+    """保证地图服务在运行；已运行时复用，未运行时在当前进程内起守护线程。"""
+    port = int(os.environ.get('TSN_MAP_PORT', '8090'))
+    if _map_port_alive(port):
+        return port
+    root = str(_project_root())
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    import route_map_server
+    httpd, chosen = route_map_server.start_background_server('127.0.0.1', port)
+    if httpd is None:
+        raise RuntimeError('地图服务端口都被占用')
+    return chosen
 
 
 def getClient():
@@ -303,6 +336,9 @@ class TsnCliManager:
 
                     selected_account = accounts[account_idx]
                     print(f"\n已选择账号: {selected_account.username}")
+                    # 结束只读事务，避免后面等待画图和跑步期间占着 SQLite 读锁，
+                    # 导致地图服务/刷新 token 的写入被锁住。
+                    await db.commit()
 
                 except ValueError:
                     print("❌ 请输入有效的数字")
@@ -344,57 +380,66 @@ class TsnCliManager:
                     print("❌ 请输入有效的数字")
                     return
 
-                # 3. Route source (auto loop or drawn GPX/JSON file)
-                print("\n请选择轨迹来源:")
-                print("-" * 60)
-                print("1. 自动生成闭合轨迹（输入起点经纬度）")
-                print("2. 导入鼠标绘制/GPX/JSON 文件")
-                route_file = None
-                route_meta = {}
-                start_lat = start_lon = None
+                # 3. 每次跑步都先打开地图，由用户画路线并保存
+                print("\n正在打开路线绘制地图...")
                 try:
-                    route_choice = input("请输入编号 (默认1): ").strip() or "1"
-                    if route_choice == "2":
-                        from pathlib import Path
-                        project_root = Path(__file__).resolve().parent.parent
-                        latest = project_root / "routes" / "latest.json"
-                        prompt = "请输入 GPX/JSON 文件路径"
-                        if latest.is_file():
-                            prompt += "（直接回车使用 routes/latest.json）"
-                        prompt += ": "
-                        route_file = input(prompt).strip().strip('"\'')
-                        if not route_file and latest.is_file():
-                            route_file = str(latest)
-                        if not route_file:
-                            print("❌ 路径为空")
-                            return
-                        candidate = Path(route_file)
-                        if not candidate.is_file() and (project_root / route_file).is_file():
-                            candidate = project_root / route_file
-                        if not candidate.is_file():
-                            print("❌ 文件不存在")
-                            return
-                        route_file = str(candidate)
-                        route_meta = load_route_meta(route_file)
-                        if route_meta:
-                            info = []
-                            if route_meta.get('distance_km') is not None:
-                                info.append(f"距离 {route_meta['distance_km']} km")
-                            if route_meta.get('pace_sec_per_km') is not None:
-                                p = float(route_meta['pace_sec_per_km'])
-                                info.append(f"配速 {int(p // 60)}:{int(round(p % 60)):02d}/km")
-                            print("已读取路线配置: " + ("，".join(info) if info else "（没有距离/配速）"))
-                    else:
-                        lat_s = input("请输入起点纬度（例如 31.2304）: ").strip()
-                        lon_s = input("请输入起点经度（例如 121.4737）: ").strip()
-                        start_lat = float(lat_s)
-                        start_lon = float(lon_s)
-                        if not (-90 <= start_lat <= 90 and -180 <= start_lon <= 180):
-                            print("❌ 经纬度超出范围")
-                            return
-                except ValueError:
-                    print("❌ 坐标格式无效")
+                    map_port = ensure_map_server()
+                except Exception as e:
+                    print(f"❌ 地图服务启动失败: {e}")
                     return
+                latest = _project_root() / "routes" / "latest.json"
+                before = latest.stat().st_mtime_ns if latest.exists() else 0
+                # 清掉上一轮残留的实时轨迹/点表，避免地图把旧跑步显示成当前跑步
+                for stale_name in ('live_run.json', 'live_checkpoints.json'):
+                    try:
+                        (_project_root() / 'routes' / stale_name).unlink()
+                    except FileNotFoundError:
+                        pass
+                center = None
+                if latest.exists():
+                    try:
+                        old_route = json.loads(latest.read_text(encoding="utf-8"))
+                        waypoints = old_route.get("waypoints") or []
+                        if waypoints:
+                            center = (float(waypoints[0]["lat"]), float(waypoints[0]["lon"]))
+                    except (ValueError, TypeError, KeyError, OSError):
+                        center = None
+                if center is None:
+                    # 没有已保存路线时，用上一次跑步设置里的校区打卡点作为地图初始中心
+                    try:
+                        setting_file = _project_root() / 'routes' / 'last_exercise_setting.json'
+                        old_setting = json.loads(setting_file.read_text(encoding='utf-8'))
+                        campus = (old_setting.get('campusList') or [{}])[0]
+                        old_points = campus.get('point') or []
+                        if old_points:
+                            center = (float(old_points[0].get('latitude')), float(old_points[0].get('longitude')))
+                    except (ValueError, TypeError, KeyError, OSError, IndexError):
+                        center = None
+                map_url = (f"http://127.0.0.1:{map_port}/route_draw.html"
+                           f"?account_id={selected_account.id}&run_type={run_choice}")
+                if center:
+                    map_url += f"&lat={center[0]}&lon={center[1]}&auto_cp=1"
+                print(f"地图地址: {map_url}")
+                print("在地图上画好路线，点“保存到项目”；保存后程序会自动继续。")
+                try:
+                    webbrowser.open(map_url)
+                except Exception:
+                    pass
+                while True:
+                    await asyncio.sleep(1)
+                    if latest.exists() and latest.stat().st_mtime_ns != before:
+                        break
+                await asyncio.sleep(0.2)
+                route_file = str(latest)
+                route_meta = load_route_meta(route_file)
+                if route_meta:
+                    info = []
+                    if route_meta.get('distance_km') is not None:
+                        info.append(f"距离 {route_meta['distance_km']} km")
+                    if route_meta.get('pace_sec_per_km') is not None:
+                        p = float(route_meta['pace_sec_per_km'])
+                        info.append(f"配速 {int(p // 60)}:{int(round(p % 60)):02d}/km")
+                    print("已读取路线配置: " + ("，".join(info) if info else "（没有距离/配速）"))
 
                 # 4. Input distance (JSON route config can fill default)
                 default_distance = route_meta.get('distance_km')
@@ -455,7 +500,7 @@ class TsnCliManager:
                 print(f"  学校: {selected_account.school.school_name}")
                 print(f"  类型: {run_type_name_map[run_choice]}")
                 print(f"  距离: {distance}km")
-                print(f"  轨迹来源: {'路线文件: ' + route_file if route_file else '自动生成闭环'}")
+                print(f"  轨迹来源: 地图绘制路线 ({route_file})")
                 print(f"  配速: {('%.2f min/km' % (pace_sec / 60)) if pace_sec else '随机 5:30-6:30'}")
                 print("=" * 60)
 
@@ -472,8 +517,6 @@ class TsnCliManager:
                         runKiloMeter=distance,
                         logRunType=selected_run_type,
                         routeFile=route_file,
-                        startLat=start_lat,
-                        startLon=start_lon,
                         paceSecPerKm=pace_sec
                     )
 
@@ -843,7 +886,7 @@ class TsnCliManager:
             elif choice == '3':
                 await self.start_running()
             elif choice == '4':
-                print("\n该功能已停用：跑步轨迹改为自动生成或鼠标绘制 GPX，不再复用历史运动记录。")
+                print("\n该功能已停用：跑步轨迹改为在开始跑步时自动打开地图、由你手动绘制，不再复用历史运动记录。")
             elif choice == '5':
                 await self.update_face_images()
             elif choice == '6':
