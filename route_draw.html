@@ -314,8 +314,9 @@ function renderCheckpoints() {
   cpLayer.clearLayers();
   if (liveActive) return;
   if (!checkpoints.length) return;
+  const shown = liveDrawMode ? checkpoints.slice(0, 1) : checkpoints;
   let hits = 0;
-  checkpoints.forEach((cp, i) => {
+  shown.forEach((cp, i) => {
     const hit = routeHitsCheckpoint(cp);
     if (hit) hits++;
     const radius = Number(cp.okRadius) > 0 ? Number(cp.okRadius) : 50;
@@ -332,14 +333,20 @@ function renderCheckpoints() {
       '（' + (hit ? '已到达' : '未到达') + '，半径 ' + radius + 'm）', { permanent: false });
     m.on('click', (ev) => { if (ev.originalEvent) L.DomEvent.stopPropagation(ev.originalEvent); });
   });
-  let text = cpNotice + '接口返回的打卡点共 ' + checkpoints.length + ' 个（全部显示），路线已到达 ' + hits + ' 个';
+  let text;
+  if (liveDrawMode) {
+    text = cpNotice + '本次只显示当前到达阶段能看到的 ' + shown.length + ' 个打卡点，后续会随跑步进度出现；路线已到达 ' + hits + ' 个';
+  } else {
+    text = cpNotice + '接口返回的打卡点共 ' + checkpoints.length + ' 个（全部显示），路线已到达 ' + hits + ' 个';
+  }
   if ($cpAuto.checked) text += '；自动刷新已开启';
   $cpStatus.textContent = text;
   $cpStatus.className = 'muted';
 }
 
 function fitCheckpointView() {
-  const latlngs = checkpoints.map(cp => [cp.lat, cp.lon]);
+  const fitPoints = liveDrawMode ? checkpoints.slice(0, 1) : checkpoints;
+  const latlngs = fitPoints.map(cp => [cp.lat, cp.lon]);
   pts.forEach(p => latlngs.push([p[0], p[1]]));
   if (latlngs.length === 1) map.setView(latlngs[0], 17);
   else if (latlngs.length > 1) map.fitBounds(L.latLngBounds(latlngs).pad(0.25), { maxZoom: 17 });
@@ -410,11 +417,17 @@ async function fetchCheckpoints(manual = true) {
     const data = await res.json();
     if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
     const incoming = data.points || [];
-    const added = mergeIncomingCheckpoints(incoming);
-    let notice = '';
-    if (added > 0) notice += '新增 ' + added + ' 个打卡点；';
-    if (data.totalRange) notice += '学校最低距离 ' + data.totalRange + ' km；';
-    cpNotice = notice;
+    let added = 0;
+    if (liveDrawMode) {
+      // 每次点击获取的是“这一趟开始时”的打卡点；不能用旧点合并出新旧混合的点表。
+      checkpoints = incoming.slice();
+      added = checkpoints.length;
+      cpNotice = '已更新当前跑步开始时的打卡点；';
+    } else {
+      added = mergeIncomingCheckpoints(incoming);
+      cpNotice = added > 0 ? ('新增 ' + added + ' 个打卡点；') : '';
+    }
+    if (data.totalRange) cpNotice += '学校最低距离 ' + data.totalRange + ' km；';
     if (manual || added > 0) {
       if (manual && incoming.length === 0 && checkpoints.length === 0) {
         $cpStatus.textContent = '接口返回了 0 个打卡点（该跑步类型可能不需要打卡，或起点不在校区范围，换个地图位置再试）。';
@@ -577,6 +590,8 @@ async function pollLiveRun() {
       if (liveDrawMode) {
         $distance.disabled = true;
         $pace.disabled = true;
+        const fetchBtn = $('fetchCp');
+        if (fetchBtn) fetchBtn.disabled = true;
       }
       cpLayer.clearLayers();
       checkpoints = data.checkpoints || [];
@@ -810,11 +825,15 @@ function randomRunDefaults() {
 if (liveDrawMode) {
   $closed.checked = false;
   $closed.disabled = true;
+  $cpAuto.checked = false;
+  $cpAuto.disabled = true;
+  const fetchBtn = $('fetchCp');
+  if (fetchBtn) fetchBtn.title = '重新获取这一趟开始时的新打卡点（会替换旧点表）';
   const saveBtn = $('save');
   if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = '实时模式·自动发送'; }
-  $status.textContent = '实时画线模式：点地图添加拐点，程序按你画的线实时移动；路线到头会停在端点等你继续画。无需点保存。';
+  $status.textContent = '实时画线模式：开始时只显示当前打卡点；点地图添加拐点，程序按你画的线实时移动；后续打卡点随跑步进度出现。路线到头会停在端点。';
   $status.className = '';
-  $('note').innerHTML = '地图：OpenStreetMap。<br>实时画线模式：先把地图看准，点地图左边栏的路线拐点；程序中的虚拟位置会沿你实时画出的线移动，路线走完会停在端点，继续点就会继续走。';
+  $('note').innerHTML = '地图：OpenStreetMap。<br>实时画线模式：初始只显示当前打卡点，后续点随跑步进度出现。点地图左边栏的路线拐点，程序中的虚拟位置会沿你实时画出的线移动，路线走完会停在端点，继续点就会继续走。';
 }
 
 randomRunDefaults();
