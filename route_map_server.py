@@ -96,6 +96,7 @@ def validate_live_payload(data):
         "distance_km": distance_km,
         "pace_sec_per_km": round(pace_sec, 2),
         "pace": str(data.get("pace") or ""),
+        "coord_sys": "gcj02",
     }
 
 
@@ -145,6 +146,7 @@ def validate_payload(data):
         "pace": pace,
         "pace_sec_per_km": round(pace_sec, 2),
         "drawn_length_m": round(drawn, 1) if drawn is not None else None,
+        "coord_sys": str(data.get("coord_sys") or "wgs84").lower(),
     }
 
 
@@ -239,12 +241,17 @@ class Handler(SimpleHTTPRequestHandler):
     def log_message(self, fmt, *args):
         return
 
+    def end_headers(self):
+        # 地图页面/JS 改了以后避免浏览器继续使用旧缓存；实时路线也按不缓存处理。
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+        self.send_header("Pragma", "no-cache")
+        super().end_headers()
+
     def _json(self, code, payload):
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(body)
 
