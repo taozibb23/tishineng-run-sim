@@ -234,6 +234,53 @@ async def _checkpoints_async(account_id, run_type, latitude, longitude):
         }
 
 
+def _active_run_checkpoints(account_id, run_type):
+    """正在跑步时禁止重新 getSetting；返回当前这次跑步的打卡点。"""
+    live_path = ROUTES / "live_run.json"
+    if not live_path.exists():
+        return None
+    try:
+        live = json.loads(live_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if live.get("status") != "running":
+        return None
+    try:
+        if abs(time.time() * 1000 - int(live.get("timestamp", 0))) > 180000:
+            return None
+        if int(live.get("account_id", -1)) != int(account_id):
+            return None
+        if int(live.get("run_type", -1)) != int(run_type):
+            return None
+    except (TypeError, ValueError):
+        return None
+    points = []
+    cp_path = ROUTES / "live_checkpoints.json"
+    if cp_path.exists():
+        try:
+            cp_data = json.loads(cp_path.read_text(encoding="utf-8"))
+            if int(cp_data.get("account_id", -1)) == int(account_id) and int(cp_data.get("run_type", -1)) == int(run_type):
+                points = cp_data.get("points") or []
+        except (OSError, ValueError, TypeError):
+            points = []
+    if not points:
+        points = live.get("checkpoints") or []
+    result = {
+        "ok": True,
+        "active_run": True,
+        "points": normalize_checkpoints(points),
+        "message": "正在跑步，使用本趟跑步的打卡点；不会重新获取新点表",
+    }
+    try:
+        prepared = json.loads((ROUTES / "prepared_setting.json").read_text(encoding="utf-8"))
+        tr = (prepared.get("setting") or {}).get("totalRange")
+        if tr is not None:
+            result["totalRange"] = tr
+    except (OSError, ValueError, TypeError):
+        pass
+    return result
+
+
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(ROOT), **kwargs)
@@ -298,6 +345,10 @@ class Handler(SimpleHTTPRequestHandler):
                 return
             if not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
                 self._json(400, {"ok": False, "error": "经纬度超出范围"})
+                return
+            active = _active_run_checkpoints(account_id, run_type)
+            if active is not None:
+                self._json(200, active)
                 return
             try:
                 result = asyncio.run(_checkpoints_async(account_id, run_type, latitude, longitude))
