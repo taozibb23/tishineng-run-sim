@@ -369,7 +369,7 @@ function renderCheckpoints() {
   cpLayer.clearLayers();
   if (liveActive) return;
   if (!checkpoints.length) return;
-  const shown = checkpoints;
+  const shown = liveDrawMode ? checkpoints.slice(0, 1) : checkpoints;
   let hits = 0;
   shown.forEach((cp, i) => {
     const hit = routeHitsCheckpoint(cp);
@@ -390,7 +390,7 @@ function renderCheckpoints() {
   });
   let text;
   if (liveDrawMode) {
-    text = cpNotice + '本趟共 ' + checkpoints.length + ' 个打卡点（全部来自这一次起点返回）；路线已到达 ' + hits + ' 个';
+    text = cpNotice + '本趟共 ' + checkpoints.length + ' 个打卡点，现在显示 ' + shown.length + ' 个，后续随跑步进度出现；路线已到达 ' + hits + ' 个';
   } else {
     text = cpNotice + '接口返回的打卡点共 ' + checkpoints.length + ' 个（全部显示），路线已到达 ' + hits + ' 个';
   }
@@ -400,7 +400,7 @@ function renderCheckpoints() {
 }
 
 function fitCheckpointView() {
-  const fitPoints = checkpoints;
+  const fitPoints = liveDrawMode ? checkpoints.slice(0, 1) : checkpoints;
   const latlngs = fitPoints.map(cp => [cp.lat, cp.lon]);
   pts.forEach(p => latlngs.push([p[0], p[1]]));
   if (latlngs.length === 1) map.setView(latlngs[0], 17);
@@ -904,9 +904,9 @@ if (liveDrawMode) {
   if (fetchBtn) fetchBtn.title = '重新获取这一趟开始时的新打卡点（会替换旧点表）';
   const saveBtn = $('save');
   if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = '实时模式·自动发送'; }
-  $status.textContent = '实时画线模式：本趟 3 个打卡点已经全部显示；点地图添加拐点，程序按你画的线实时移动。路线到头会停在端点。';
+  $status.textContent = '实时画线模式：开始时只显示当前打卡点；完成第一个后再跑约 200~300m，剩余打卡点出现。点地图添加拐点，程序按你画的线实时移动；路线到头会停在端点。';
   $status.className = '';
-  $('note').innerHTML = '地图：OpenStreetMap。打卡点坐标已从接口 GCJ-02 转到地图 WGS-84，点位按实际位置显示。<br>实时画线模式：本趟只使用这一次起点返回的 3 个打卡点，并全部显示；不会混入其他次取到的点。点地图左边栏的路线拐点，虚拟位置会沿你实时画出的线移动，路线走完会停在端点。';
+  $('note').innerHTML = '地图：OpenStreetMap。打卡点坐标已从接口 GCJ-02 转到地图 WGS-84，点位按实际位置显示。<br>实时画线模式：本趟只使用这一次起点返回的 3 个打卡点；初始只显示第一个，完成后再跑约 200~300m 才出现剩余点。点地图左边栏的路线拐点，虚拟位置会沿你实时画出的线移动。';
 }
 
 randomRunDefaults();

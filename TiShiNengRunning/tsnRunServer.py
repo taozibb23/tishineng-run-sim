@@ -397,6 +397,7 @@ class TsnRunServer:
                 'target_m': getattr(self, 'live_target_m', None),
                 'waiting': bool(getattr(self, 'live_waiting', False)),
                 'route_length_m': getattr(self, 'live_route_total', None),
+                'checkpoint_reveal_at_m': getattr(self, 'live_reveal_at_m', None),
             }
             path = Path(__file__).resolve().parent.parent / 'routes' / 'live_run.json'
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -1014,10 +1015,10 @@ class TsnRunServer:
         schedule = build_natural_pace_schedule(target_chord_m * 1.02, pace_base, seed=self.seed)
         self.live_target_m = target_chord_m
         self.live_waiting = False
-        # 只使用本次开始跑步时返回的整组打卡点（3 个），一次显示；
-        # 不把不同次 getSetting 返回的池子点位混进来。
+        # 只使用本次开始跑步时返回的整组打卡点（3 个）；
+        # 初始只显示当前第一个，完成第一个后再跑约 200~300m 显示其余点。
         self.live_checkpoint_total = len(self.pointList or [])
-        self.live_visible_checkpoints = self.live_checkpoint_total
+        self.live_visible_checkpoints = 1 if self.live_checkpoint_total else 0
 
         route, _ = load_route_file(route_file)
         if len(route) < 2:
@@ -1028,6 +1029,17 @@ class TsnRunServer:
 
         middle_targets = self._live_middle_thresholds_m(target_chord_m * 1.02)
         middle_done = [False] * len(middle_targets)
+        first_cp = (self.pointList or [None])[0]
+        first_cp_hit = False
+        reveal_at_s = None
+        try:
+            first_cp_lat = float(first_cp['latitude']) if first_cp else None
+            first_cp_lon = float(first_cp['longitude']) if first_cp else None
+            first_cp_radius = float(first_cp.get('okRadius') or 50) if first_cp else 50.0
+        except (KeyError, TypeError, ValueError):
+            first_cp = None
+            first_cp_lat = first_cp_lon = None
+            first_cp_radius = 50.0
         geo = []
         step_list = []
         current_s = 0.0
@@ -1122,6 +1134,19 @@ class TsnRunServer:
                     speed_report = 0.0
 
                 add_point(now_ms, lat, lon, speed_report, steps_total, moved_s)
+
+                # 真实 App：完成第一个打卡点后再跑约 200~300m，剩余两个打卡点一起出现。
+                if first_cp is not None and not first_cp_hit:
+                    if haversine(lat, lon, first_cp_lat, first_cp_lon) <= first_cp_radius:
+                        first_cp_hit = True
+                        reveal_at_s = current_s + random.uniform(200.0, 300.0)
+                        self.live_reveal_at_m = reveal_at_s
+                        logger.info(f'到达第一个打卡点，剩余打卡点将在再跑约 {reveal_at_s - current_s:.0f}m 后显示')
+                if (first_cp_hit and reveal_at_s is not None
+                        and current_s >= reveal_at_s
+                        and self.live_visible_checkpoints < self.live_checkpoint_total):
+                    self.live_visible_checkpoints = self.live_checkpoint_total
+                    logger.info('显示剩余打卡点')
 
                 # 运行到中途人脸位置时实时上传人脸
                 for i, target_s in enumerate(middle_targets):
