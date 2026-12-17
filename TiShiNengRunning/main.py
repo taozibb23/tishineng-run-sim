@@ -475,9 +475,9 @@ class TsnCliManager:
                 default_pace = route_meta.get('pace_sec_per_km')
                 if default_pace is not None:
                     dp = float(default_pace)
-                    pace_prompt = f"请输入目标配速(分:秒/km，直接回车使用路线配置 {int(dp // 60)}:{int(round(dp % 60)):02d}): "
+                    pace_prompt = f"请输入基础配速(分:秒/km，直接回车使用路线配置 {int(dp // 60)}:{int(round(dp % 60)):02d}): "
                 else:
-                    pace_prompt = "请输入目标配速(分:秒/km，留空随机 5:30-6:30): "
+                    pace_prompt = "请输入基础配速(分:秒/km，留空随机 5:00-7:00): "
                 pace_input = input(pace_prompt).strip()
                 pace_sec = None
                 if pace_input:
@@ -503,7 +503,7 @@ class TsnCliManager:
                 print(f"  类型: {run_type_name_map[run_choice]}")
                 print(f"  距离: {distance}km")
                 print(f"  轨迹来源: 地图绘制路线 ({route_file})")
-                print(f"  配速: {('%.2f min/km' % (pace_sec / 60)) if pace_sec else '随机 5:30-6:30'}")
+                print(f"  基础配速: {('%.2f min/km' % (pace_sec / 60)) if pace_sec else '随机 5:00-7:00（实际分段随机）'}")
                 print("=" * 60)
 
                 confirm = input("\n确认开始跑步? (y/n): ").strip().lower()

@@ -849,6 +849,9 @@ class TsnRunServer:
             self.paceSecPerKm = pace
         self.planUseTime = self.runKiloMeter * pace
         logger.info(f'planUseTime:{self.planUseTime}')
+        natural_speed = os.environ.get('TSN_NATURAL_SPEED', '1').lower() not in ('0', 'false', 'no', 'off')
+        if natural_speed:
+            logger.info('启用手绘/自然速度分段：速度按距离在4:30~7:00之间变化，分段距离使用非整百小数')
         if self.isPublic:
             self.endStride = self.exerciseSetting['endStride']
             self.limitSpeed = self.exerciseSetting['limitSpeed']
@@ -863,7 +866,8 @@ class TsnRunServer:
         result = generate_run(self._route, self._routeClosed, self.runKiloMeter * 1000,
                               int(self.start_timestamp), pace, self.isPublic, seed=self.seed,
                               force_checkpoints=force_points,
-                              smooth_iters=route_smooth, simplify_tol=route_simplify)
+                              smooth_iters=route_smooth, simplify_tol=route_simplify,
+                              natural_pace=natural_speed)
         geoData, stepList, sumDistance = result['geoData'], result['stepList'], result['sumDistance']
 
         def _missing_must_points(points):
@@ -899,7 +903,8 @@ class TsnRunServer:
             result = generate_run(self._route, self._routeClosed, self.runKiloMeter * 1000,
                                   int(self.start_timestamp), pace, self.isPublic, seed=self.seed,
                                   force_checkpoints=force_points,
-                                  smooth_iters=route_smooth, simplify_tol=route_simplify)
+                                  smooth_iters=route_smooth, simplify_tol=route_simplify,
+                                  natural_pace=natural_speed)
             geoData, stepList, sumDistance = result['geoData'], result['stepList'], result['sumDistance']
             missing = _missing_must_points(geoData)
             extra_tries += 1

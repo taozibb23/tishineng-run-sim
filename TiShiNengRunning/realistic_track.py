@@ -432,13 +432,71 @@ def _build_dt_and_factor(target_time, rng):
     return dts, factors
 
 
+PACE_MIN_SEC_PER_KM = 270.0  # 4:30/km
+PACE_MAX_SEC_PER_KM = 420.0  # 7:00/km
+
+
+def _non_round_distance(rng, lo, hi):
+    """生成一位小数的距离，避免整数和整百米的距离。"""
+    for _ in range(500):
+        v = round(rng.uniform(lo, hi), 1)
+        if not (lo < v < hi):
+            continue
+        if abs(v - round(v)) < 1e-9:
+            continue
+        if abs(v - 100.0 * round(v / 100.0)) < 1e-9:
+            continue
+        return v
+    v = round((lo + hi) / 2.0, 1)
+    if abs(v - round(v)) < 1e-9:
+        v += 0.1
+    if abs(v - 100.0 * round(v / 100.0)) < 1e-9:
+        v += 0.3
+    return max(lo + 0.1, min(hi - 0.1, v))
+
+
+def build_natural_pace_schedule(distance_m, base_pace, seed=None,
+                                pace_min=PACE_MIN_SEC_PER_KM,
+                                pace_max=PACE_MAX_SEC_PER_KM):
+    """按“速度变化间隔 200~1000m、每次变化持续 150~500m”生成配速分段。
+
+    返回 [(start_m, end_m, pace_s_per_km), ...]，每段配速都在 4:30~7:00 内；
+    变化间隔和持续距离都是一位小数，避开整数与 200m/300m/... 这类整百米值。
+    """
+    rng = random.Random(seed)
+    base = max(pace_min, min(pace_max, float(base_pace)))
+    target = float(distance_m)
+    total = target + 500.0
+    segments = []
+    cursor = 0.0
+    # 第一次变速度前先跑的距离
+    next_start = _non_round_distance(rng, 200.0, 1000.0)
+    while next_start < target:
+        hold = _non_round_distance(rng, 150.0, 500.0)
+        # 不生成会被终点截断的变速度段，保证每次变化都持续 150~500m
+        if next_start + hold >= target:
+            break
+        if next_start > cursor:
+            segments.append((cursor, next_start, base))
+        alt = max(pace_min, min(pace_max, rng.uniform(pace_min, pace_max)))
+        segments.append((next_start, next_start + hold, alt))
+        cursor = next_start + hold
+        # 下一次变速度的起点间隔必须 200~1000m，并且不覆盖本次持续段
+        low = max(200.0, hold + 1.0)
+        interval = _non_round_distance(rng, low, 1000.0)
+        next_start = next_start + interval
+    if cursor < total:
+        segments.append((cursor, total, base))
+    return segments
+
+
 def _kmh(v):
     return v * 3.6
 
 
 def _generate_run_core(route, closed, target_distance_m, start_timestamp_ms, pace_s_per_km,
                        is_public=True, seed=None, lat_noise_m=1.25, force_checkpoints=None,
-                       smooth_iters=3, simplify_tol=1.8):
+                       smooth_iters=3, simplify_tol=1.8, pace_schedule=None):
     """内层：按给定路径弧长目标生成，返回结果（sumDistance 为 GPS 折线距离）。
 
     route: [(lon,lat), ...]；closed: 是否闭合；target_distance_m: 目标米数；
@@ -454,44 +512,68 @@ def _generate_run_core(route, closed, target_distance_m, start_timestamp_ms, pac
     if target <= 0 or target_time <= 0:
         raise ValueError("距离和配速必须为正")
 
-    dts, factors = _build_dt_and_factor(target_time, rng)
-
-    # 迭代缩放基础速度，使总用时命中目标配速
-    v_avg = target / target_time
     samples = []
-    for _ in range(5):
+    if pace_schedule:
+        segs = list(pace_schedule)
+        seg_idx = 0
         s = 0.0
         elapsed = 0.0
-        samples = []
-        for i, dt in enumerate(dts):
-            if s >= target:
-                break
-            v = v_avg * factors[i]
-            kappa = path.curvature(s)
-            if kappa > 0:
-                v = min(v, math.sqrt(2.4 / kappa))
-            if not closed:
-                edge = path.edge_distance(s)
-                if edge < 10.0:
-                    v *= 0.55 + 0.45 * edge / 10.0
-            v = max(0.18, v)
+        while s < target:
+            while seg_idx + 1 < len(segs) and s >= segs[seg_idx][1]:
+                seg_idx += 1
+            pace_here = segs[seg_idx][2] if seg_idx < len(segs) else float(pace_s_per_km)
+            v = 1000.0 / max(1.0, float(pace_here))
+            if rng.random() < 0.006:
+                dt = max(1.8, 2.0 + rng.gauss(0, 0.05))
+            else:
+                dt = min(1.10, max(0.92, 1.0 + rng.gauss(0, 0.028)))
             dt_eff = dt
-            if s + v * dt >= target:
+            if s + v * dt_eff >= target:
                 dt_eff = max(0.05, (target - s) / v)
                 s_new = target
             else:
-                s_new = s + v * dt
+                s_new = s + v * dt_eff
             elapsed += dt_eff
             samples.append({"s": s_new, "v": v, "dt": dt_eff, "t": elapsed, "ds": s_new - s})
             s = s_new
-            if s >= target:
+    else:
+        dts, factors = _build_dt_and_factor(target_time, rng)
+
+        # 迭代缩放基础速度，使总用时命中目标配速
+        v_avg = target / target_time
+        for _ in range(5):
+            s = 0.0
+            elapsed = 0.0
+            samples = []
+            for i, dt in enumerate(dts):
+                if s >= target:
+                    break
+                v = v_avg * factors[i]
+                kappa = path.curvature(s)
+                if kappa > 0:
+                    v = min(v, math.sqrt(2.4 / kappa))
+                if not closed:
+                    edge = path.edge_distance(s)
+                    if edge < 10.0:
+                        v *= 0.55 + 0.45 * edge / 10.0
+                v = max(0.18, v)
+                dt_eff = dt
+                if s + v * dt >= target:
+                    dt_eff = max(0.05, (target - s) / v)
+                    s_new = target
+                else:
+                    s_new = s + v * dt
+                elapsed += dt_eff
+                samples.append({"s": s_new, "v": v, "dt": dt_eff, "t": elapsed, "ds": s_new - s})
+                s = s_new
+                if s >= target:
+                    break
+            if not samples:
+                raise RuntimeError("轨迹生成失败")
+            ratio = elapsed / target_time
+            if abs(ratio - 1.0) <= 0.002:
                 break
-        if not samples:
-            raise RuntimeError("轨迹生成失败")
-        ratio = elapsed / target_time
-        if abs(ratio - 1.0) <= 0.002:
-            break
-        v_avg *= ratio
+            v_avg *= ratio
 
     # 横向相关 GPS 噪声
     phi_noise = 0.88
@@ -522,6 +604,10 @@ def _generate_run_core(route, closed, target_distance_m, start_timestamp_ms, pac
         v = smp["v"]
         # 上报速度带一丁点独立噪声，避免与位移/时间完全相等
         v_report = max(0.05, v * (1.0 + rng.gauss(0.0, 0.02)))
+        if pace_schedule:
+            # 自然速度模式下，上报速度也必须落在 4:30~7:00/km 对应的速度范围内
+            v_report = max(1000.0 / PACE_MAX_SEC_PER_KM,
+                           min(1000.0 / PACE_MIN_SEC_PER_KM, v_report))
         speed_field = round(v_report, 2)
         # 步频随速度变化，步长在 0.9~1.05m 量级
         cadence = 175.0 + 15.0 * (v - 2.78)
@@ -595,7 +681,7 @@ def _generate_run_core(route, closed, target_distance_m, start_timestamp_ms, pac
 
 def generate_run(route, closed, target_distance_m, start_timestamp_ms, pace_s_per_km,
                  is_public=True, seed=None, lat_noise_m=1.25, force_checkpoints=None,
-                 smooth_iters=3, simplify_tol=1.8):
+                 smooth_iters=3, simplify_tol=1.8, natural_pace=False):
     """生成一次跑步的完整点位数据；迭代使 GPS 折线距离与要求距离一致。"""
     requested = float(target_distance_m)
     if seed is None:
@@ -604,11 +690,14 @@ def generate_run(route, closed, target_distance_m, start_timestamp_ms, pace_s_pe
     path_target = requested
     res = None
     for _ in range(5):
-        # 用等价的 pace 让内层总时长严格保持 target_time
+        # 自然速度模式使用按距离分段的绝对配速（4:30~7:00），不再围绕平均配速缩放
+        pace_schedule = (build_natural_pace_schedule(path_target, pace_s_per_km, seed=seed)
+                         if natural_pace else None)
         inner_pace = target_time * 1000.0 / path_target
         res = _generate_run_core(route, closed, path_target, start_timestamp_ms, inner_pace,
                                  is_public, seed, lat_noise_m, force_checkpoints=force_checkpoints,
-                                 smooth_iters=smooth_iters, simplify_tol=simplify_tol)
+                                 smooth_iters=smooth_iters, simplify_tol=simplify_tol,
+                                 pace_schedule=pace_schedule)
         chord = res["sumDistance"]
         if abs(chord - requested) <= max(0.3, requested * 0.001):
             break
