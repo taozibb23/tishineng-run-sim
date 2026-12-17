@@ -137,6 +137,7 @@
 <script>
 const DEFAULT_CENTER = [39.9042, 116.4074];
 const urlParams = new URLSearchParams(location.search);
+const liveDrawMode = urlParams.get('live') === '1';
 const map = L.map('map').setView(DEFAULT_CENTER, 15);
 L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
   maxZoom: 19, attribution: '&copy; OpenStreetMap contributors'
@@ -250,6 +251,34 @@ function payloadForSave() {
     pace_sec_per_km: v.paceSec,
     drawn_length_m: Math.round(v.lengthM)
   };
+}
+
+async function publishLiveRoute() {
+  if (!liveDrawMode || !$accountSelect.value) return;
+  const distance = Number($distance.value);
+  const paceSec = parsePace($pace.value);
+  if (!Number.isFinite(distance) || distance <= 0 || paceSec === null) return;
+  try {
+    const res = await fetch('/api/live_route', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        account_id: Number($accountSelect.value),
+        run_type: Number($runTypeSel.value),
+        waypoints: pts.map(p => ({ lat: Number(p[0].toFixed(7)), lon: Number(p[1].toFixed(7)) })),
+        closed: false,
+        distance_km: distance,
+        pace: paceText(paceSec),
+        pace_sec_per_km: paceSec
+      })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
+    $status.textContent = '实时绘制中：已向运行程序发送 ' + data.points + ' 个路线点；位置会跟着你画的线走，路线到头会停在端点。';
+    $status.className = '';
+  } catch (e) {
+    $status.textContent = '实时路线发送失败：' + e.message + '；请确认地图服务在运行。';
+    $status.className = 'err';
+  }
 }
 
 function esc(s) {
@@ -516,8 +545,15 @@ function renderLiveRun() {
   const el = document.getElementById('liveStatus');
   if (el) {
     const state = liveRun.status === 'finished' ? '跑步已结束' : '跑步中';
-    el.textContent = state + '：已跑 ' + fmtDist(done) + ' / ' + fmtDist(total) +
-      '，打卡点已到达 ' + hitCount + '/' + cps.length + '（每秒更新）';
+    const target = Number(liveRun.target_m || 0);
+    let text = state + '：已跑 ' + fmtDist(done);
+    if (target > 0) text += ' / 目标 ' + fmtDist(target);
+    else text += ' / ' + fmtDist(total);
+    text += '，打卡点已到达 ' + hitCount + '/' + cps.length + '（每秒更新）';
+    if (liveRun.waiting && liveRun.status !== 'finished') {
+      text += '；路线已到头，位置停在端点，继续画线才会前进';
+    }
+    el.textContent = text;
   }
   $cpStatus.textContent = '实时跑步：本次实际打卡点 ' + cps.length + ' 个，已到达 ' + hitCount + ' 个。';
   $cpStatus.className = 'muted';
@@ -538,6 +574,10 @@ async function pollLiveRun() {
     liveRun = data;
     if (!liveActive) {
       liveActive = true;
+      if (liveDrawMode) {
+        $distance.disabled = true;
+        $pace.disabled = true;
+      }
       cpLayer.clearLayers();
       checkpoints = data.checkpoints || [];
       cpNotice = '实时显示本次跑步的实际打卡点；';
@@ -545,7 +585,7 @@ async function pollLiveRun() {
       if (polyline) polyline.setStyle({ opacity: 0.25, weight: 2 });
     }
     const fitKey = String(data.account_id) + ':' + String(data.start);
-    if (liveFitKey !== fitKey && data.track && data.track.length) {
+    if (!liveDrawMode && liveFitKey !== fitKey && data.track && data.track.length) {
       const ll = data.track.map(p => [p.lat, p.lon]);
       map.fitBounds(L.latLngBounds(ll).pad(0.2), { maxZoom: 17 });
       liveFitKey = fitKey;
@@ -588,8 +628,10 @@ function redraw() {
     m.bindTooltip('第 ' + (i + 1) + ' 点（点击删除）', { permanent: false });
     m.on('click', (ev) => {
       if (ev.originalEvent) L.DomEvent.stopPropagation(ev.originalEvent);
+      if (liveDrawMode && liveActive) return;
       pts.splice(i, 1);
       redraw();
+      if (liveDrawMode) publishLiveRoute();
     });
   });
   const d = drawnLength();
@@ -621,13 +663,24 @@ $pace.addEventListener('input', () => { $status.textContent = ''; });
 $closed.addEventListener('change', redraw);
 
 map.on('click', (e) => {
-  if (liveActive) return;
+  if (liveActive && !liveDrawMode) return;
   pts.push([e.latlng.lat, e.latlng.lng]);
   redraw();
+  if (liveDrawMode) publishLiveRoute();
 });
 
-$('undo').onclick = () => { pts.pop(); redraw(); };
-$('clear').onclick = () => { if (pts.length === 0 || confirm('清空所有点？')) { pts = []; redraw(); $status.textContent = ''; } };
+$('undo').onclick = () => {
+  if (liveDrawMode && liveActive) return;
+  pts.pop(); redraw();
+  if (liveDrawMode) publishLiveRoute();
+};
+$('clear').onclick = () => {
+  if (liveDrawMode && liveActive) return;
+  if (pts.length === 0 || confirm('清空所有点？')) {
+    pts = []; redraw(); $status.textContent = '';
+    if (liveDrawMode) publishLiveRoute();
+  }
+};
 
 function locateMe() {
   if (!navigator.geolocation) { $status.textContent = '浏览器不支持定位，请直接拖动地图。'; $status.className = 'err'; return; }
@@ -754,6 +807,16 @@ function randomRunDefaults() {
   $pace.value = paceText(basePace);
 }
 
+if (liveDrawMode) {
+  $closed.checked = false;
+  $closed.disabled = true;
+  const saveBtn = $('save');
+  if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = '实时模式·自动发送'; }
+  $status.textContent = '实时画线模式：点地图添加拐点，程序按你画的线实时移动；路线到头会停在端点等你继续画。无需点保存。';
+  $status.className = '';
+  $('note').innerHTML = '地图：OpenStreetMap。<br>实时画线模式：先把地图看准，点地图左边栏的路线拐点；程序中的虚拟位置会沿你实时画出的线移动，路线走完会停在端点，继续点就会继续走。';
+}
+
 randomRunDefaults();
 redraw();
 (async function initPage() {
@@ -766,6 +829,9 @@ redraw();
   }
   if (urlParams.get('auto_cp') === '1' && $accountSelect.value) {
     fetchCheckpoints(false);
+  }
+  if (liveDrawMode && $accountSelect.value && pts.length) {
+    publishLiveRoute();
   }
   pollLiveRun();
 })();

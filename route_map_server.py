@@ -56,6 +56,49 @@ def gpx_text(waypoints, closed):
     return "\n".join(lines) + "\n"
 
 
+def validate_live_payload(data):
+    """实时画线模式的路线快照，允许暂时只有 0/1 个点。"""
+    if not isinstance(data, dict):
+        raise ValueError("请求内容不是对象")
+    raw = data.get("waypoints")
+    if not isinstance(raw, list) or len(raw) > 5000:
+        raise ValueError("waypoints 格式不对")
+    pts = []
+    for i, item in enumerate(raw):
+        try:
+            if isinstance(item, dict):
+                lat, lon = float(item["lat"]), float(item["lon"])
+            elif isinstance(item, (list, tuple)) and len(item) >= 2:
+                lat, lon = float(item[0]), float(item[1])
+            else:
+                raise ValueError
+        except (KeyError, TypeError, ValueError):
+            raise ValueError(f"第 {i + 1} 个路线点格式不对")
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            raise ValueError(f"第 {i + 1} 个路线点经纬度超出范围")
+        pts.append({"lat": round(lat, 7), "lon": round(lon, 7)})
+    try:
+        account_id = int(data.get("account_id"))
+        run_type = int(data.get("run_type", 3))
+        distance_km = float(data.get("distance_km"))
+        pace_sec = float(data.get("pace_sec_per_km"))
+    except (TypeError, ValueError):
+        raise ValueError("账号、跑步类型、距离或配速格式不对")
+    if not (0 < distance_km <= 50):
+        raise ValueError("距离需要在 0~50 公里之间")
+    if not (60 <= pace_sec <= 3600):
+        raise ValueError("配速超出合理范围")
+    return {
+        "account_id": account_id,
+        "run_type": run_type,
+        "waypoints": pts,
+        "closed": False,
+        "distance_km": distance_km,
+        "pace_sec_per_km": round(pace_sec, 2),
+        "pace": str(data.get("pace") or ""),
+    }
+
+
 def validate_payload(data):
     if not isinstance(data, dict):
         raise ValueError("请求内容不是对象")
@@ -220,7 +263,7 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         path = self.path.split("?")[0]
-        if path not in ("/api/save_route", "/api/checkpoints"):
+        if path not in ("/api/save_route", "/api/checkpoints", "/api/live_route"):
             self._json(404, {"ok": False, "error": "not found"})
             return
         try:
@@ -256,6 +299,26 @@ class Handler(SimpleHTTPRequestHandler):
                 return
             result["ok"] = True
             self._json(200, result)
+            return
+
+        if path == "/api/live_route":
+            try:
+                payload = validate_live_payload(data)
+            except ValueError as e:
+                self._json(400, {"ok": False, "error": str(e)})
+                return
+            payload["timestamp"] = int(time.time() * 1000)
+            try:
+                ROUTES.mkdir(parents=True, exist_ok=True)
+                tmp = ROUTES / "live_draw.json.tmp"
+                tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+                os.replace(str(tmp), str(ROUTES / "live_draw.json"))
+            except OSError as e:
+                self._json(500, {"ok": False, "error": "写入实时路线失败：%s" % e})
+                return
+            self._json(200, {"ok": True, "points": len(payload["waypoints"]),
+                               "distance_km": payload["distance_km"],
+                               "pace_sec_per_km": payload["pace_sec_per_km"]})
             return
 
         try:

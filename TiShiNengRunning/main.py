@@ -299,6 +299,63 @@ class TsnCliManager:
             logger.exception(e)
             print(f"❌ 操作失败: {str(e)}")
 
+    async def _run_live_from_map(self, account, run_choice, selected_run_type):
+        """点开始后，实时等待地图上的路线增长，并按实时画出的线起跑。"""
+        root = _project_root()
+        live_file = root / "routes" / "live_draw.json"
+        prepared_file = root / "routes" / "prepared_setting.json"
+        wait_started = time.time()
+        warned = False
+        print("实时画线已开启：请在浏览器地图上直接点拐点，程序会按你实时画的线走；")
+        print("路线画到尽头时虚拟位置会停在端点，继续点线就会继续走。本次不需要点保存。")
+        while True:
+            await asyncio.sleep(0.4)
+            if not prepared_file.exists():
+                if not warned and time.time() - wait_started > 10:
+                    print("仍是等待状态：地图页面要打开本账号/本跑步类型，先让地图实时获取打卡点。")
+                    warned = True
+                continue
+            try:
+                prep = json.loads(prepared_file.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if int(prep.get("account_id", -1)) != int(account.id):
+                continue
+            if int(prep.get("run_type", -1)) != int(run_choice):
+                continue
+            if not live_file.exists():
+                continue
+            try:
+                data = json.loads(live_file.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if int(data.get("account_id", -1)) != int(account.id):
+                continue
+            if int(data.get("run_type", -1)) != int(run_choice):
+                continue
+            waypoints = data.get("waypoints") or []
+            if len(waypoints) < 2:
+                continue
+            try:
+                distance = float(data["distance_km"])
+                pace = float(data["pace_sec_per_km"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if not (0 < distance <= 50 and 60 <= pace <= 3600):
+                continue
+            break
+        print(f"实时路线已收到：已画 {len(waypoints)} 个点，目标 {distance}km，基础配速 {pace/60:.2f}min/km，开始按实时线走动。")
+        run_server = TsnRunServer(
+            accountId=account.id,
+            runKiloMeter=distance,
+            logRunType=selected_run_type,
+            routeFile=str(live_file),
+            paceSecPerKm=pace,
+            liveDraw=True,
+        )
+        await run_server.startRunHandle()
+        print("\n✅ 实时画线跑步任务完成！")
+
     async def start_running(self):
         """Start running"""
         self.print_header("开始跑步")
@@ -390,7 +447,7 @@ class TsnCliManager:
                 latest = _project_root() / "routes" / "latest.json"
                 before = latest.stat().st_mtime_ns if latest.exists() else 0
                 # 清掉上一轮残留的实时轨迹/点表，避免地图把旧跑步显示成当前跑步
-                for stale_name in ('live_run.json', 'live_checkpoints.json', 'prepared_setting.json'):
+                for stale_name in ('live_run.json', 'live_checkpoints.json', 'prepared_setting.json', 'live_draw.json'):
                     try:
                         (_project_root() / 'routes' / stale_name).unlink()
                     except FileNotFoundError:
@@ -415,16 +472,25 @@ class TsnCliManager:
                             center = (float(old_points[0].get('latitude')), float(old_points[0].get('longitude')))
                     except (ValueError, TypeError, KeyError, OSError, IndexError):
                         center = None
+                live_mode = os.environ.get('TSN_LIVE_DRAW', '1').lower() not in ('0', 'false', 'no', 'off')
                 map_url = (f"http://127.0.0.1:{map_port}/route_draw.html"
                            f"?account_id={selected_account.id}&run_type={run_choice}")
+                if live_mode:
+                    map_url += "&live=1"
                 if center:
                     map_url += f"&lat={center[0]}&lon={center[1]}&auto_cp=1"
                 print(f"地图地址: {map_url}")
-                print("在地图上画好路线，点“保存到项目”；保存后程序会自动继续。")
+                if live_mode:
+                    print("实时画线模式：地图实时获取本趟打卡点；你直接在地图上点线，虚拟位置按你实时画的线走。")
+                else:
+                    print("在地图上画好路线，点“保存到项目”；保存后程序会自动继续。")
                 try:
                     webbrowser.open(map_url)
                 except Exception:
                     pass
+                if live_mode:
+                    await self._run_live_from_map(selected_account, run_choice, selected_run_type)
+                    return
                 while True:
                     await asyncio.sleep(1)
                     if latest.exists() and latest.stat().st_mtime_ns != before:

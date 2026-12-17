@@ -14,7 +14,7 @@ from loguru import logger
 from sqlalchemy import select, func
 
 from TiShiNengError import TiShiNengError
-from realistic_track import (DensePath, build_ok_points_for_upload, compute_ok_points, generate_auto_route, generate_run, load_route_file)
+from realistic_track import (DensePath, build_ok_points_for_upload, compute_ok_points, generate_auto_route, generate_run, load_route_file, build_natural_pace_schedule, haversine)
 from live_face import LiveFaceCapture
 from checkpoint_utils import extract_setting_points, normalize_checkpoints
 from database import get_db
@@ -43,11 +43,16 @@ def seconds_to_time_format(total_seconds):
 
 class TsnRunServer:
     def __init__(self, accountId: int, runKiloMeter: float, logRunType: TsnRunType,
-                 routeFile=None, startLat=None, startLon=None, paceSecPerKm=None, seed=None):
+                 routeFile=None, startLat=None, startLon=None, paceSecPerKm=None, seed=None,
+                 liveDraw=False):
         self.accountId = accountId
         self.runKiloMeter = runKiloMeter
         self.logRunType = logRunType
         self.routeFile = routeFile
+        self.liveDraw = bool(liveDraw)
+        self.live_target_m = None
+        self.live_waiting = False
+        self.live_route_total = 0.0
         self.configStartLat = None if startLat is None else float(startLat)
         self.configStartLon = None if startLon is None else float(startLon)
         self.paceSecPerKm = None if paceSecPerKm is None else float(paceSecPerKm)
@@ -367,6 +372,9 @@ class TsnRunServer:
                 'track': track,
                 'checkpoints': normalize_checkpoints(self.pointList or []),
                 'middle_faces': getattr(self, 'middleFacePoints', []),
+                'target_m': getattr(self, 'live_target_m', None),
+                'waiting': bool(getattr(self, 'live_waiting', False)),
+                'route_length_m': getattr(self, 'live_route_total', None),
             }
             path = Path(__file__).resolve().parent.parent / 'routes' / 'live_run.json'
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -857,6 +865,10 @@ class TsnRunServer:
             self.limitSpeed = self.exerciseSetting['limitSpeed']
             self.endLimitStepFrequency = self.exerciseSetting['endLimitStepFrequency']
 
+        if self.liveDraw:
+            await self._run_live_draw(start_lat, start_lon, start_face_live_done)
+            return
+
         force_points = self.pointList if (bypass_check and force_route) else None
         strict = self._strict_drawn_route()
         if strict:
@@ -929,6 +941,196 @@ class TsnRunServer:
             await self.uploadRunPath(geoData, stepList, sumDistance)
         finally:
             self._write_live_run(geoData, 'finished')
+
+
+    @staticmethod
+    def _pace_from_schedule(schedule, s):
+        for start, end, pace in schedule:
+            if s < end:
+                return pace
+        return schedule[-1][2] if schedule else 360.0
+
+    def _live_middle_thresholds_m(self, target_path_m):
+        unit = os.environ.get('TSN_MIDFACE_UNIT', 'km').lower()
+        out = []
+        for item in (self.middleFaces or []):
+            if isinstance(item, dict):
+                continue
+            try:
+                val = float(item)
+            except (TypeError, ValueError):
+                continue
+            if unit in ('ratio', 'fraction'):
+                out.append(max(0.0, min(target_path_m, val * target_path_m)))
+            else:
+                out.append(val * 1000.0)
+        return sorted(set(out))
+
+    async def _run_live_draw(self, start_lat, start_lon, start_face_live_done):
+        """实时画线：路线文件每新增一个点，虚拟位置就沿新线继续走；线路到头停在端点。"""
+        route_file = self.routeFile
+        if not route_file:
+            raise TiShiNengError('实时画线模式缺少路线文件', 200000)
+
+        # 开始人脸：profile 模式需要在上报点之前上传；摄像头模式已在上面完成
+        if self.isStartFace == 1 and self.isPublic and not start_face_live_done:
+            wait_s = (int(self.start_timestamp) - 1800) / 1000.0 - time.time()
+            if wait_s > 0:
+                await asyncio.sleep(wait_s)
+            logger.info('实时画线：开始人脸识别')
+            await self.uploadFace(coordinates=f"{start_lat},{start_lon}", faceType=1)
+        wait_s = int(self.start_timestamp) / 1000.0 - time.time()
+        if wait_s > 0:
+            await asyncio.sleep(wait_s)
+
+        # 实际开始走动的时刻作为本次跑步起点
+        start_ms = int(time.time() * 1000)
+        self.start_timestamp = start_ms
+        self.startLatitude, self.startLongitude = start_lat, start_lon
+        target_chord_m = float(self.runKiloMeter) * 1000.0
+        pace_base = float(self.paceSecPerKm) if self.paceSecPerKm else 360.0
+        schedule = build_natural_pace_schedule(target_chord_m * 1.02, pace_base, seed=self.seed)
+        self.live_target_m = target_chord_m
+        self.live_waiting = False
+
+        route, _ = load_route_file(route_file)
+        if len(route) < 2:
+            raise TiShiNengError('实时路线至少需要两个点', 200000)
+        path = DensePath(route, False, simplify_tol=0.0, smooth_iters=0)
+        route_snapshot = list(route)
+        self.live_route_total = path.total
+
+        middle_targets = self._live_middle_thresholds_m(target_chord_m * 1.02)
+        middle_done = [False] * len(middle_targets)
+        geo = []
+        step_list = []
+        current_s = 0.0
+        sum_distance = 0.0
+        steps_total = 0
+        step_float = 0.0
+        bucket_steps = 0
+        bucket_time = 0.0
+        last_ts = start_ms
+        last_lat = last_lon = None
+        last_point_distance = 0.0
+
+        def make_point(ts, lat, lon, speed, steps, delta):
+            seconds = max(0, int(round((ts - start_ms) / 1000.0)))
+            if self.isPublic:
+                return {
+                    "a": lat, "c": seconds, "e": steps, "i": False,
+                    "l": 1, "o": lon, "s": round(speed, 2), "t": int(ts),
+                    "distance": round(delta, 6),
+                }
+            return {
+                "countTime": 0, "latitude": lat, "locationType": 1,
+                "longitude": lon, "puase": False, "speed": round(speed, 2),
+                "stability": 0, "time": int(ts), "distance": round(delta, 6),
+            }
+
+        def add_point(ts, lat, lon, speed, steps, delta):
+            nonlocal current_s, last_ts, last_lat, last_lon, last_point_distance
+            geo.append(make_point(ts, lat, lon, speed, steps, delta))
+            last_ts = int(ts)
+            last_lat, last_lon = lat, lon
+            last_point_distance = float(delta)
+
+        xy0 = path.position(0.0)[0]
+        lon0, lat0 = path.to_lonlat(*xy0)
+        add_point(start_ms, round(lat0, 7), round(lon0, 7), 0.0, steps_total, 0.0)
+        self._write_live_run(geo, 'running')
+
+        try:
+            while True:
+                await asyncio.sleep(1.0)
+                now_ms = max(last_ts + 1, int(time.time() * 1000))
+                dt = min(2.0, max(0.01, (now_ms - last_ts) / 1000.0))
+
+                # 读取用户新画的路线；只接受追加，不回退已经跑过的路径
+                try:
+                    new_route, _ = load_route_file(route_file)
+                    if len(new_route) > len(route_snapshot):
+                        new_path = DensePath(new_route, False, simplify_tol=0.0, smooth_iters=0)
+                        if new_path.total + 1e-6 >= path.total:
+                            route_snapshot = list(new_route)
+                            path = new_path
+                except Exception:
+                    pass
+
+                # 线路到此为止时速度记 0，位置保持不动；用户继续画线后自动恢复前进
+                can_move = path.total - current_s > 1e-6
+                pace_here = self._pace_from_schedule(schedule, current_s)
+                speed = 1000.0 / pace_here if can_move else 0.0
+                s_new = min(path.total, current_s + speed * dt)
+                moved_s = max(0.0, s_new - current_s)
+                current_s = s_new
+
+                xy = path.position(current_s)[0]
+                lon, lat = path.to_lonlat(*xy)
+                lat, lon = round(lat, 7), round(lon, 7)
+                chord_delta = 0.0
+                if last_lat is not None:
+                    chord_delta = haversine(last_lat, last_lon, lat, lon)
+                sum_distance += chord_delta
+
+                added_steps = 0
+                if can_move and moved_s > 0:
+                    cadence = 175.0 + 15.0 * (speed - 2.78)
+                    cadence = max(110.0, min(200.0, cadence))
+                    step_float += cadence / 60.0 * dt
+                    new_steps = int(step_float + 1e-9)
+                    added_steps = new_steps - steps_total
+                    steps_total = new_steps
+
+                if bucket_time + dt > 60.0:
+                    step_list.append(bucket_steps)
+                    bucket_steps = 0
+                    bucket_time = 0.0
+                bucket_steps += max(0, added_steps)
+                bucket_time += dt
+
+                # 上报速度保持在 4:30~7:00/km；等待阶段按 0 速度记录
+                if can_move and moved_s > 0:
+                    speed_report = max(1000.0 / 420.0, min(1000.0 / 270.0, speed))
+                else:
+                    speed_report = 0.0
+
+                add_point(now_ms, lat, lon, speed_report, steps_total, moved_s)
+
+                # 运行到中途人脸位置时实时上传人脸
+                for i, target_s in enumerate(middle_targets):
+                    if not middle_done[i] and current_s >= target_s:
+                        logger.info(f'实时画线：到达中途人脸点 {target_s / 1000.0:.3f}km')
+                        await self.uploadFace(coordinates=f"{lat},{lon}", sleep=0, faceType=2)
+                        middle_done[i] = True
+
+                self.live_route_total = path.total
+                self.live_waiting = (path.total - current_s <= 1e-6) and (sum_distance < target_chord_m)
+                self._write_live_run(geo, 'running')
+
+                if sum_distance >= target_chord_m:
+                    break
+        except Exception:
+            logger.exception('实时画线运行异常')
+            if geo:
+                self._write_live_run(geo, 'finished')
+            raise
+
+        if len(geo) >= 2:
+            if self.isPublic:
+                geo[-1]['i'] = True
+                geo[-2]['i'] = True
+            else:
+                geo[-1]['puase'] = True
+                geo[-2]['puase'] = True
+        step_list.append(bucket_steps)
+        self.middleFacePoints = []
+        self.live_waiting = False
+        self._write_live_run(geo, 'running')
+        try:
+            await self.uploadRunPath(geo, step_list, sum_distance)
+        finally:
+            self._write_live_run(geo, 'finished')
 
     async def startRunHandle(self):
         logger.info("开始运行")
