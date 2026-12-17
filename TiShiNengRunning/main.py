@@ -390,7 +390,7 @@ class TsnCliManager:
                 latest = _project_root() / "routes" / "latest.json"
                 before = latest.stat().st_mtime_ns if latest.exists() else 0
                 # 清掉上一轮残留的实时轨迹/点表，避免地图把旧跑步显示成当前跑步
-                for stale_name in ('live_run.json', 'live_checkpoints.json'):
+                for stale_name in ('live_run.json', 'live_checkpoints.json', 'prepared_setting.json'):
                     try:
                         (_project_root() / 'routes' / stale_name).unlink()
                     except FileNotFoundError:
@@ -430,6 +430,8 @@ class TsnCliManager:
                     if latest.exists() and latest.stat().st_mtime_ns != before:
                         break
                 await asyncio.sleep(0.2)
+                if center and not (_project_root() / 'routes' / 'prepared_setting.json').exists():
+                    print("⚠️ 地图没有成功保存本次打卡点；开跑时服务端会重新下发，点表可能与你画线时看到的不同。")
                 route_file = str(latest)
                 route_meta = load_route_meta(route_file)
                 if route_meta:

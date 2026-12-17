@@ -38,6 +38,8 @@
 
 上传阶段默认 `TSN_BYPASS_CHECKPOINTS=1`。路线没覆盖的打卡点会按时间补进 `okPointList`，但生成的轨迹不会为了它们绕路；默认 `TSN_STRICT_DRAWN_ROUTE=1` 且 `TSN_FORCE_CHECKPOINT_ROUTE=0`，去掉了手绘路线的平滑和自动补绕。若要把缺失点插入路径，显式设 `TSN_FORCE_CHECKPOINT_ROUTE=1`；服务端可能拿 GPS 轨迹核对打卡点，严格路线漏点有被判无效的风险。
 
+地图预览获取打卡点时会把整份 `exerciseSetting` 写入 `routes/prepared_setting.json`；开跑时优先复用这份设置（默认 30 分钟内），保证地图上看到的打卡点与本趟一致。缓存缺失或过期会重新获取并提示。
+
 跑步开始后，程序会把本次实际生成的轨迹、打卡点和起止时间写入 `routes/live_run.json`，地图页每秒读取并画出实际轨迹、当前位置和打卡点状态。运行中默认不再调用 `getSetting` 轮询（`TSN_CHECKPOINT_POLL_SEC=0`），避免服务端每次返回不同的随机点表破坏本次设置。
 
 命令行预览/生成上传 JSON（JSON 自带距离和配速）：

@@ -413,6 +413,34 @@ class TsnRunServer:
             return False
         return bool(self.routeFile or os.environ.get('TSN_ROUTE_FILE'))
 
+    def _load_prepared_setting(self):
+        """复用地图预览时保存的 exerciseSetting，保证预览打卡点就是本趟打卡点。"""
+        try:
+            if not self.routeFile:
+                return None
+            path = Path(__file__).resolve().parent.parent / 'routes' / 'prepared_setting.json'
+            if not path.exists():
+                return None
+            data = json.loads(path.read_text(encoding='utf-8'))
+            if int(data.get('account_id', -1)) != int(self.accountId):
+                return None
+            if int(data.get('run_type', -1)) != int(self.logRunType.value):
+                return None
+            if bool(data.get('public', True)) != bool(self.isPublic):
+                return None
+            max_age = float(os.environ.get('TSN_PREPARED_SETTING_MAX_AGE', '1800'))
+            age = time.time() - float(data.get('timestamp', 0)) / 1000.0
+            if age < 0 or age > max_age:
+                logger.warning(f'地图预览的 exerciseSetting 已过期({age:.0f}s)，本次重新获取')
+                return None
+            setting = data.get('setting')
+            if isinstance(setting, dict) and setting.get('identify'):
+                logger.info('使用地图预览保存的 exerciseSetting（打卡点与本趟一致）')
+                return setting
+        except (OSError, ValueError, TypeError, json.JSONDecodeError) as e:
+            logger.warning(f'读取地图预览 exerciseSetting 失败: {e}')
+        return None
+
     def _resolve_route_source(self):
         """读取用户点选/自动生成路线；不使用历史运动记录。返回 (lat, lon)。"""
         route_path = self.routeFile or os.environ.get('TSN_ROUTE_FILE')
@@ -728,12 +756,22 @@ class TsnRunServer:
             longitude, latitude = startPoint[0], startPoint[1]
             self.startLongitude = longitude
             self.startLatitude = latitude
-            self.exerciseSetting = await self.tsnClient.getExerciseSetting(
-                self.publicRunTypeConvert(self.logRunType), longitude, latitude)
+            prepared = self._load_prepared_setting()
+            if prepared is not None:
+                self.exerciseSetting = prepared
+            else:
+                if self.routeFile:
+                    logger.warning('没有可用的地图预览打卡点缓存，本次重新获取 exerciseSetting；地图上的旧点可能与本趟不同')
+                self.exerciseSetting = await self.tsnClient.getExerciseSetting(
+                    self.publicRunTypeConvert(self.logRunType), longitude, latitude)
             logger.info(f"school{self.tsnClient.schoolId} setting Info:{self.exerciseSetting}")
             await self.tsnClient.getExerciseExplanation()
         else:
-            self.exerciseSetting = await self.tsnClient.getSportSetting(self.logRunType.value)
+            prepared = self._load_prepared_setting()
+            if prepared is not None:
+                self.exerciseSetting = prepared
+            else:
+                self.exerciseSetting = await self.tsnClient.getSportSetting(self.logRunType.value)
 
         self._save_exercise_setting_debug()
         self.identify = self.exerciseSetting.get('identify', self.identify)

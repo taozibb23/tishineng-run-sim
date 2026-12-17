@@ -149,6 +149,23 @@ async def _checkpoints_async(account_id, run_type, latitude, longitude):
             setting = await client.getExerciseSetting(run_type_map.get(int(run_type), 0), longitude, latitude)
         else:
             setting = await client.getSportSetting(int(run_type))
+        # 地图预览时拿到的这份 setting 保存下来，主程序开跑时复用它，
+        # 避免开跑时再次 getSetting 得到另一组随机打卡点。
+        if isinstance(setting, dict):
+            try:
+                prepared = {
+                    'timestamp': int(time.time() * 1000),
+                    'account_id': int(account_id),
+                    'run_type': int(run_type),
+                    'public': bool(client.isPublic()),
+                    'setting': setting,
+                }
+                ROUTES.mkdir(parents=True, exist_ok=True)
+                tmp = ROUTES / 'prepared_setting.json.tmp'
+                tmp.write_text(json.dumps(prepared, ensure_ascii=False), encoding='utf-8')
+                os.replace(str(tmp), str(ROUTES / 'prepared_setting.json'))
+            except OSError as e:
+                print(f'[prepared-setting] 保存失败: {e}', flush=True)
         campus_id = None
         campus_list = setting.get("campusList") if isinstance(setting, dict) else None
         if isinstance(campus_list, list) and campus_list:
