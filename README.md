@@ -81,7 +81,9 @@ python3 route_map_server.py
 
 > 打卡点列表来自 `exerciseSetting`（公版）或 `getSportSetting`（私版），`campusList` 会按账号的 campusId 选校区。实际跑步时仍按服务端返回的完整 `pointList` 做校验与上传。
 >
-> **绕过打卡检查**：默认开启 `TSN_BYPASS_CHECKPOINTS=1`。路线没有经过全部打卡点时，会先自动把缺失打卡点插入轨迹（`TSN_FORCE_CHECKPOINT_ROUTE=1`，默认开启），让生成的轨迹真正经过这些点；若目标距离过短等仍导致漏点，再像原仓库一样把全部打卡点均匀分配时间补进 `okPointList`，并且不再因为必打点缺失提前中止。`TSN_BYPASS_CHECKPOINTS=0` 可恢复严格校验。
+> **严格按手绘路线跑**：默认 `TSN_STRICT_DRAWN_ROUTE=1`，轨迹直接沿你在地图上画的折线生成，不做平滑、不为了打卡点自动绕路；`TSN_FORCE_CHECKPOINT_ROUTE` 默认改为 `0`。
+>
+> **绕过打卡检查**：默认 `TSN_BYPASS_CHECKPOINTS=1`；路线没经过的打卡点会按时间补进 `okPointList`，但不会改动你的运动轨迹。服务端可能拿 GPS 轨迹核对打卡点，严格路线下漏点存在被判无效的风险。需要自动绕路时把 `TSN_FORCE_CHECKPOINT_ROUTE=1` 打开。
 
 ### 2. 生成并校验轨迹
 
@@ -154,7 +156,8 @@ cd ~/Foray_project/tishineng-run-sim
 | `TSN_OPEN_BROWSER` | 默认 `1`：启动抓拍页时自动用默认浏览器打开本机地址；设为 `0` 关闭 |
 | `TSN_MIDFACE_UNIT` | 默认 `km`：`middleFaces` 数值按公里处理；设为 `ratio` 时按全程比例处理 |
 | `TSN_BYPASS_CHECKPOINTS` | 默认 `1`：路线未覆盖全部打卡点时允许自动处理并补齐 `okPointList`；设为 `0` 则严格按实际经过点校验 |
-| `TSN_FORCE_CHECKPOINT_ROUTE` | 默认 `1`：生成轨迹时自动插入未经过的打卡点；设为 `0` 关闭补绕 |
+| `TSN_STRICT_DRAWN_ROUTE` | 默认 `1`：手绘路线不做平滑，严格按画的折线运动；设为 `0` 恢复平滑 |
+| `TSN_FORCE_CHECKPOINT_ROUTE` | 默认 `0`：严格按手绘路线，不为打卡点自动绕路；设为 `1` 才会插入缺失打卡点 |
 | `TSN_CHECKPOINT_POLL_SEC` | 跑步等待期间刷新打卡点的间隔秒数，默认 0 关闭；运行中重复调用 getSetting 会拿到服务端新的随机点表，真实模拟时保持 0 |
 | `TSN_LIVE_FACE_DIR` | 临时抓拍图片保存目录，默认 `live_faces/` |
 

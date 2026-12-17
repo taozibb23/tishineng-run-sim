@@ -738,6 +738,8 @@ $('pace').addEventListener('blur', () => {
 
 $('reloadAccounts').onclick = loadAccounts;
 $('fetchCp').onclick = () => fetchCheckpoints(true);
+$accountSelect.addEventListener('change', () => { if ($accountSelect.value) fetchCheckpoints(false); });
+$runTypeSel.addEventListener('change', () => { if ($accountSelect.value) fetchCheckpoints(false); });
 $cpAuto.addEventListener('change', updateAutoRefresh);
 
 redraw();

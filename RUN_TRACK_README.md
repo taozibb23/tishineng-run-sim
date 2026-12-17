@@ -17,7 +17,7 @@
 | 起始人脸时间早于轨迹开始时间 | start_timestamp 按当前时间重新推算（有脸 4–7s 后开始，无脸 1.5–3s 后）；起始人脸在开跑前约 1.8s 上传 |
 | 中途人脸永远为空 | 按服务端 `middleFaces` 的公里位置触发中途人脸（例如 `1.079` 在第 1.079km 处；该字段不是全程比例），坐标取轨迹该里程点，上传 type=2 |
 | 人脸复用账号档案照 | 新增 `live_face.py`：跑步期间启动本地抓拍页，开始/中途/结束人脸由手机或电脑摄像头现场拍摄并回传；`TSN_FACE_SOURCE=profile` 才回退档案照 |
-| okPointList 按总时长均分值、无条件全部打卡 | 路线覆盖全部打卡点时按实际进入 `okRadius` 的时间生成；未覆盖时先把缺失打卡点插入轨迹 (`TSN_FORCE_CHECKPOINT_ROUTE=1`)，仍缺则 `TSN_BYPASS_CHECKPOINTS=1` 均匀补时间伪造全部打卡点；`=0` 时严格按实际经过点、必打点缺失提前报错 |
+| okPointList 按总时长均分值、无条件全部打卡 | 路线覆盖打卡点时按实际进入 `okRadius` 的时间生成；手绘路线严格沿原折线生成（`TSN_STRICT_DRAWN_ROUTE=1`、`TSN_FORCE_CHECKPOINT_ROUTE=0`），不为了打卡点绕路；漏点默认用 `TSN_BYPASS_CHECKPOINTS=1` 补进 `okPointList` |
 | 公版人脸 multipart 声明 `image/png` 但内容是 JPEG | 改成 `image/jpeg`；私版同样修正文件名和 MIME |
 | 私版参数固定 `"version": "13"` | 与设备配置的 Android 版本一致；设备画像默认 OPPO PLA110 / Android 16（按 ADB 读取到的 OPPO Reno14 真机），可用环境变量或 `device_profile.json` 覆盖 |
 | 历史轨迹爬取菜单仍在 | 菜单第 4 项停用；开始跑步统一先打开地图手动画线，地图之外不再提供轨迹来源选择 |
@@ -36,7 +36,7 @@
 
 地图页还可以获取学校打卡点：先授权账号，选择账号和跑步类型后点“获取/刷新打卡点”。**接口返回多少就全部显示多少**；再次刷新时新返回的点会合并进来，也可勾选“自动刷新(10秒)”。到达的打卡点变绿，没经过的会在保存前提示。
 
-上传阶段默认 `TSN_BYPASS_CHECKPOINTS=1`：若路线没有覆盖全部打卡点，先在生成轨迹时把缺失打卡点插入路径（`TSN_FORCE_CHECKPOINT_ROUTE=1`，默认开启）；如果仍因目标距离截断等原因漏点，再用原仓库方式把全部打卡点均匀补时间伪造进 `okPointList`，必打点缺失也不再提前中止。设为 `0` 时严格按 `okRadius` 实际经过顺序记录。
+上传阶段默认 `TSN_BYPASS_CHECKPOINTS=1`。路线没覆盖的打卡点会按时间补进 `okPointList`，但生成的轨迹不会为了它们绕路；默认 `TSN_STRICT_DRAWN_ROUTE=1` 且 `TSN_FORCE_CHECKPOINT_ROUTE=0`，去掉了手绘路线的平滑和自动补绕。若要把缺失点插入路径，显式设 `TSN_FORCE_CHECKPOINT_ROUTE=1`；服务端可能拿 GPS 轨迹核对打卡点，严格路线漏点有被判无效的风险。
 
 跑步开始后，程序会把本次实际生成的轨迹、打卡点和起止时间写入 `routes/live_run.json`，地图页每秒读取并画出实际轨迹、当前位置和打卡点状态。运行中默认不再调用 `getSetting` 轮询（`TSN_CHECKPOINT_POLL_SEC=0`），避免服务端每次返回不同的随机点表破坏本次设置。
 

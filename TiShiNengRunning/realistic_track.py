@@ -437,7 +437,8 @@ def _kmh(v):
 
 
 def _generate_run_core(route, closed, target_distance_m, start_timestamp_ms, pace_s_per_km,
-                       is_public=True, seed=None, lat_noise_m=1.25, force_checkpoints=None):
+                       is_public=True, seed=None, lat_noise_m=1.25, force_checkpoints=None,
+                       smooth_iters=3, simplify_tol=1.8):
     """内层：按给定路径弧长目标生成，返回结果（sumDistance 为 GPS 折线距离）。
 
     route: [(lon,lat), ...]；closed: 是否闭合；target_distance_m: 目标米数；
@@ -445,7 +446,7 @@ def _generate_run_core(route, closed, target_distance_m, start_timestamp_ms, pac
     返回 dict：geoData / stepList / sumDistance / durationSec / pace / ...
     """
     rng = random.Random(seed)
-    path = DensePath(route, closed)
+    path = DensePath(route, closed, simplify_tol=simplify_tol, smooth_iters=smooth_iters)
     if force_checkpoints:
         path.force_through(force_checkpoints)
     target = float(target_distance_m)
@@ -593,7 +594,8 @@ def _generate_run_core(route, closed, target_distance_m, start_timestamp_ms, pac
 
 
 def generate_run(route, closed, target_distance_m, start_timestamp_ms, pace_s_per_km,
-                 is_public=True, seed=None, lat_noise_m=1.25, force_checkpoints=None):
+                 is_public=True, seed=None, lat_noise_m=1.25, force_checkpoints=None,
+                 smooth_iters=3, simplify_tol=1.8):
     """生成一次跑步的完整点位数据；迭代使 GPS 折线距离与要求距离一致。"""
     requested = float(target_distance_m)
     if seed is None:
@@ -605,7 +607,8 @@ def generate_run(route, closed, target_distance_m, start_timestamp_ms, pace_s_pe
         # 用等价的 pace 让内层总时长严格保持 target_time
         inner_pace = target_time * 1000.0 / path_target
         res = _generate_run_core(route, closed, path_target, start_timestamp_ms, inner_pace,
-                                 is_public, seed, lat_noise_m, force_checkpoints=force_checkpoints)
+                                 is_public, seed, lat_noise_m, force_checkpoints=force_checkpoints,
+                                 smooth_iters=smooth_iters, simplify_tol=simplify_tol)
         chord = res["sumDistance"]
         if abs(chord - requested) <= max(0.3, requested * 0.001):
             break

@@ -408,13 +408,20 @@ class TsnRunServer:
             await asyncio.sleep(interval)
             await self._fetch_latest_points()
 
+    def _strict_drawn_route(self):
+        if os.environ.get('TSN_STRICT_DRAWN_ROUTE', '1').lower() in ('0', 'false', 'no', 'off'):
+            return False
+        return bool(self.routeFile or os.environ.get('TSN_ROUTE_FILE'))
+
     def _resolve_route_source(self):
         """读取用户点选/自动生成路线；不使用历史运动记录。返回 (lat, lon)。"""
         route_path = self.routeFile or os.environ.get('TSN_ROUTE_FILE')
         if route_path:
             route, closed = load_route_file(route_path)
             self._route, self._routeClosed = route, closed
-            dense = DensePath(route, closed)
+            strict = self._strict_drawn_route()
+            dense = DensePath(route, closed, simplify_tol=0.0 if strict else 1.8,
+                              smooth_iters=0 if strict else 3)
             lon0, lat0 = dense.to_lonlat(*dense.position(0.0)[0])
             return float(lat0), float(lon0)
         lat = self.configStartLat
@@ -767,7 +774,7 @@ class TsnRunServer:
             self._route, self._routeClosed = generate_auto_route(
                 self._auto_center[0], self._auto_center[1], self.runKiloMeter * 1000, seed=self.seed)
         bypass_check = os.environ.get('TSN_BYPASS_CHECKPOINTS', '1').lower() not in ('0', 'false', 'no', 'off')
-        force_route = os.environ.get('TSN_FORCE_CHECKPOINT_ROUTE', '1').lower() not in ('0', 'false', 'no', 'off')
+        force_route = os.environ.get('TSN_FORCE_CHECKPOINT_ROUTE', '0').lower() not in ('0', 'false', 'no', 'off')
         self._write_live_points()
         logger.info(self.exerciseSetting)
 
@@ -810,9 +817,15 @@ class TsnRunServer:
             self.endLimitStepFrequency = self.exerciseSetting['endLimitStepFrequency']
 
         force_points = self.pointList if (bypass_check and force_route) else None
+        strict = self._strict_drawn_route()
+        if strict:
+            logger.info('已启用严格绘制路线：不为了打卡点自动绕路，也不平滑路线')
+        route_smooth = 0 if strict else 3
+        route_simplify = 0.0 if strict else 1.8
         result = generate_run(self._route, self._routeClosed, self.runKiloMeter * 1000,
                               int(self.start_timestamp), pace, self.isPublic, seed=self.seed,
-                              force_checkpoints=force_points)
+                              force_checkpoints=force_points,
+                              smooth_iters=route_smooth, simplify_tol=route_simplify)
         geoData, stepList, sumDistance = result['geoData'], result['stepList'], result['sumDistance']
 
         def _missing_must_points(points):
@@ -847,7 +860,8 @@ class TsnRunServer:
             logger.warning(f'路线未经过必打点 {missing}，目标距离调到 {self.runKiloMeter:.1f}km 后重排')
             result = generate_run(self._route, self._routeClosed, self.runKiloMeter * 1000,
                                   int(self.start_timestamp), pace, self.isPublic, seed=self.seed,
-                                  force_checkpoints=force_points)
+                                  force_checkpoints=force_points,
+                                  smooth_iters=route_smooth, simplify_tol=route_simplify)
             geoData, stepList, sumDistance = result['geoData'], result['stepList'], result['sumDistance']
             missing = _missing_must_points(geoData)
             extra_tries += 1
