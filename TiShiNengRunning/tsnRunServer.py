@@ -19,6 +19,7 @@ load_env()
 from TiShiNengError import TiShiNengError
 from realistic_track import (DensePath, build_ok_points_for_upload, compute_ok_points, generate_auto_route, generate_run, load_route_file, build_natural_pace_schedule, haversine)
 from live_face import LiveFaceCapture
+from face_cache import FaceCache, FaceCacheError
 from checkpoint_utils import extract_setting_points, normalize_checkpoints
 from database import get_db
 from models import TsnAccount_Model, RunPath
@@ -113,23 +114,17 @@ class TsnRunServer:
 
     @staticmethod
     def add_random_pixels_to_image(image_bytes: bytes, num_pixels: int = None) -> bytes:
-        """
-        在图片上添加随机像素点，改变文件hash值
+        """只在四角极小区域做像素微调，改变文件哈希，不碰中央人脸区域。
 
-        Args:
-            image_bytes: 原始图片字节数据
-            num_pixels: 要添加的随机像素点数量，默认为5-15个随机数量
-
-        Returns:
-            修改后的图片字节数据
+        默认 2~4 个像素，每个点只改一个通道 ±1；JPEG 重新编码质量 95。
         """
         if not image_bytes:
             return image_bytes
 
         try:
-            # 如果未指定像素点数量，随机生成5-15个
+            # 默认只改 2~4 个边缘像素
             if num_pixels is None:
-                num_pixels = random.randint(5, 15)
+                num_pixels = random.randint(2, 4)
 
             # 从字节数据加载图片
             image = Image.open(io.BytesIO(image_bytes))
@@ -144,23 +139,22 @@ class TsnRunServer:
             # 加载像素数据
             pixels = image.load()
 
-            # 添加随机像素点
+            # 四角外缘 4% 的角块；避开人脸所在的中央区域。
+            band_x = max(1, min(width, int(width * 0.04) or 1))
+            band_y = max(1, min(height, int(height * 0.04) or 1))
             for _ in range(num_pixels):
-                # 随机选择位置（避开边缘，以免太明显）
-                x = random.randint(10, width - 10)
-                y = random.randint(10, height - 10)
+                corner = random.randrange(4)
+                left = corner in (0, 2)
+                top = corner in (0, 1)
+                x0 = 0 if left else max(0, width - band_x)
+                y0 = 0 if top else max(0, height - band_y)
+                x = random.randrange(x0, min(width, x0 + band_x))
+                y = random.randrange(y0, min(height, y0 + band_y))
 
-                # 获取当前像素值
-                current_pixel = pixels[x, y]
-
-                # 微调像素值（只改变1-3个RGB值，变化量很小，肉眼难以察觉）
-                new_pixel = list(current_pixel)
-                for i in range(random.randint(1, 3)):  # 随机改变1-3个颜色通道
-                    channel = random.randint(0, 2)  # R, G, B
-                    # 微小的变化，+/- 1-5
-                    delta = random.randint(-5, 5)
-                    new_pixel[channel] = max(0, min(255, new_pixel[channel] + delta))
-
+                new_pixel = list(pixels[x, y])
+                channel = random.randrange(3)
+                delta = random.choice((-1, 1))
+                new_pixel[channel] = max(0, min(255, new_pixel[channel] + delta))
                 pixels[x, y] = tuple(new_pixel)
 
             # 保存修改后的图片到字节流
@@ -170,7 +164,7 @@ class TsnRunServer:
             modified_bytes = output.getvalue()
 
             logger.debug(
-                f"图片修改完成: 添加了 {num_pixels} 个随机像素点，原始大小: {len(image_bytes)} bytes, 修改后: {len(modified_bytes)} bytes")
+                f"图片边缘微调完成: {num_pixels} 个角落像素，原始大小: {len(image_bytes)} bytes, 修改后: {len(modified_bytes)} bytes")
 
             return modified_bytes
 
@@ -259,8 +253,8 @@ class TsnRunServer:
         上传人脸识别
         faceType: 1-开始 2-中间 3-结束
 
-        公版默认使用本次运行期间从手机/电脑摄像头实时抓拍的照片；
-        设置 TSN_FACE_SOURCE=profile 时退回下载档案照的方式。
+        live 使用本次运行期间摄像头抓拍；cache 使用 face_cache 中本趟抽中的
+        01/02/03 照片。账号底片加噪模式已停用。
         """
         if not self.isPublic:
             return
@@ -286,7 +280,14 @@ class TsnRunServer:
         else:
             if sleep > 0:
                 await asyncio.sleep(sleep)
-            original_image = await self.getFaceImage()
+            if getattr(self, 'faceSource', os.environ.get('TSN_FACE_SOURCE', 'live').lower()) == 'cache':
+                cached_set = getattr(self, '_face_cache_set', None)
+                if cached_set is None:
+                    raise TiShiNengError('人脸缓存未选中照片组，请确认 TSN_FACE_SOURCE=cache 且照片结构完整', 200000)
+                original_image = cached_set.read_image(faceType)
+                logger.info(f'人脸上传使用缓存照片：{cached_set.name}/{int(faceType):02d}')
+            else:
+                raise TiShiNengError('当前只支持 live 或 cache 人脸来源', 200000)
             modified_image = self.add_random_pixels_to_image(original_image)
 
         try:
@@ -837,7 +838,23 @@ class TsnRunServer:
         face_required = bool(self.middleFaces or self.isStartFace == 1 or self.isEndFace == 1 or self.isMidwayFace == 1)
         self.face_status_field = 1 if self.isPublic else 0
         face_source = os.environ.get('TSN_FACE_SOURCE', 'live').lower()
-        use_live_face = bool(self.isPublic and face_required and face_source != 'profile')
+        if face_source in ('camera', 'webcam'):
+            face_source = 'live'
+        elif face_source in ('files', 'folder', 'folders'):
+            face_source = 'cache'
+        if face_source not in ('live', 'cache'):
+            raise TiShiNengError('TSN_FACE_SOURCE 只支持 live 或 cache；账号底片加噪模式已停用', 200000)
+        self.faceSource = face_source
+        self._face_cache = None
+        self._face_cache_set = None
+        if self.isPublic and face_required and face_source == 'cache':
+            try:
+                self._face_cache = FaceCache()
+                self._face_cache_set = self._face_cache.choose(self.accountId)
+                logger.info(f'人脸缓存：本趟使用照片组 {self._face_cache_set.name} ({self._face_cache_set.directory})')
+            except FaceCacheError as e:
+                raise TiShiNengError(str(e), 200000) from e
+        use_live_face = bool(self.isPublic and face_required and face_source == 'live')
         self.geofence = self.exerciseSetting['geofence']
         self.pointList = self.exerciseSetting.get('list', [])
         if self.pointList == "":
@@ -1016,7 +1033,7 @@ class TsnRunServer:
         if not route_file:
             raise TiShiNengError('实时画线模式缺少路线文件', 200000)
 
-        # 开始人脸：profile 模式需要在上报点之前上传；摄像头模式已在上面完成
+        # 开始人脸：cache 模式需要在上报点之前上传；摄像头模式已在上面完成
         if self.isStartFace == 1 and self.isPublic and not start_face_live_done:
             wait_s = (int(self.start_timestamp) - 1800) / 1000.0 - time.time()
             if wait_s > 0:
