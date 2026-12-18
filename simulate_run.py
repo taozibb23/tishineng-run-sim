@@ -15,6 +15,9 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "TiShiNengRunning"))
 sys.path.insert(0, str(ROOT))
 
+from env_loader import load_env  # noqa: E402
+load_env()
+
 from realistic_track import generate_auto_route, generate_run  # noqa: E402
 from tsn_path_sim import parse_pace, parse_start, write_gpx  # noqa: E402
 

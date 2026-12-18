@@ -16,6 +16,9 @@ import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+from env_loader import load_env
+load_env()
 from urllib.parse import parse_qs, urlparse
 
 CAPTURE_HTML = r"""<!doctype html>

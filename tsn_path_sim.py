@@ -19,6 +19,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "TiShiNengRunning"))
 
+from env_loader import load_env  # noqa: E402
+load_env()
+
 from realistic_track import (  # noqa: E402
     generate_auto_route, generate_run, load_route_file, load_route_meta,
 )

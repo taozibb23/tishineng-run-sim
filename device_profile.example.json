@@ -1,6 +1,6 @@
 {
-  "brand": "OPPO",
-  "model": "PLA110",
-  "os_version": "16",
+  "brand": "YOUR_DEVICE_BRAND",
+  "model": "YOUR_DEVICE_MODEL",
+  "os_version": "YOUR_ANDROID_VERSION",
   "a_list": "arm64-v8a"
 }
