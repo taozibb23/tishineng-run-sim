@@ -483,6 +483,15 @@ class TsnCliManager:
                            f"?account_id={selected_account.id}&run_type={run_choice}&v={int(time.time())}")
                 if live_mode:
                     map_url += "&live=1"
+                forced_pace = os.environ.get('TSN_PACE_SEC_PER_KM')
+                if forced_pace:
+                    try:
+                        pace_sec = float(forced_pace)
+                        if 60 <= pace_sec <= 3600:
+                            total_sec = int(round(pace_sec))
+                            map_url += f"&pace={total_sec // 60}:{total_sec % 60:02d}"
+                    except ValueError:
+                        pass
                 if center:
                     map_url += f"&lat={center[0]}&lon={center[1]}&auto_cp=1"
                 print(f"地图地址: {map_url}")

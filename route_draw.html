@@ -876,8 +876,13 @@ function randomRunDefaults() {
     d = Math.round((2.51 + Math.random() * 0.98) * 100) / 100;
   } while (d <= 2.51 || Math.abs(d - Math.round(d)) < 1e-9 || Math.abs(d * 10 - Math.round(d * 10)) < 1e-9);
   $distance.value = d.toFixed(2);
-  const basePace = 300 + Math.random() * 120; // 5:00~7:00 /km
-  $pace.value = paceText(basePace);
+  const requestedPace = parsePace(urlParams.get('pace') || '');
+  if (requestedPace) {
+    $pace.value = paceText(requestedPace);
+  } else {
+    const basePace = 300 + Math.random() * 120; // 5:00~7:00 /km
+    $pace.value = paceText(basePace);
+  }
 }
 
 if (liveDrawMode) {
