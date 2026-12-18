@@ -17,9 +17,9 @@
 | 起始人脸时间早于轨迹开始时间 | start_timestamp 按当前时间重新推算（有脸 4–7s 后开始，无脸 1.5–3s 后）；起始人脸在开跑前约 1.8s 上传 |
 | 中途人脸永远为空 | 按服务端 `middleFaces` 的公里位置触发中途人脸（例如 `1.079` 在第 1.079km 处；该字段不是全程比例），坐标取轨迹该里程点，上传 type=2 |
 | 人脸复用账号档案照 | 新增 `live_face.py`：跑步期间启动本地抓拍页，开始/中途/结束人脸由手机或电脑摄像头现场拍摄并回传；`TSN_FACE_SOURCE=profile` 才回退档案照 |
-| okPointList 按总时长均分值、无条件全部打卡 | 路线覆盖打卡点时按实际进入 `okRadius` 的时间生成；手绘路线严格沿原折线生成（`TSN_STRICT_DRAWN_ROUTE=1`、`TSN_FORCE_CHECKPOINT_ROUTE=0`），不为了打卡点绕路；漏点默认用 `TSN_BYPASS_CHECKPOINTS=1` 补进 `okPointList` |
+| okPointList 按总时长均分值、无条件全部打卡 | 路线覆盖打卡点时按实际进入 `okRadius` 的时间生成；手绘路线默认平滑（`TSN_STRICT_DRAWN_ROUTE=0`、`TSN_FORCE_CHECKPOINT_ROUTE=0`），设 `TSN_STRICT_DRAWN_ROUTE=1` 可严格沿原折线；漏点默认用 `TSN_BYPASS_CHECKPOINTS=1` 补进 `okPointList` |
 | 公版人脸 multipart 声明 `image/png` 但内容是 JPEG | 改成 `image/jpeg`；私版同样修正文件名和 MIME |
-| 私版参数固定 `"version": "13"` | 与设备配置的 Android 版本一致；设备画像默认 OPPO PLA110 / Android 16（按 ADB 读取到的 OPPO Reno14 真机），可用环境变量或 `device_profile.json` 覆盖 |
+| 私版参数固定 `"version": "13"` | 与设备配置的 Android 版本一致；设备画像从 `.env`/真机属性/`device_profile.json` 读取，代码只保留中性占位值 |
 | 历史轨迹爬取菜单仍在 | 菜单第 4 项停用；开始跑步统一先打开地图手动画线，地图之外不再提供轨迹来源选择 |
 
 ## 使用方法
@@ -32,11 +32,11 @@
 2. 点击地图添加轨迹点，点错可点圆点删除或按“撤销”；
 3. 勾选/取消“闭合环路”；
 4. 左侧目标距离（km）和基础配速（分:秒/km）每次打开会自动随机：距离 2.51~3.50km、基础配速 5:00~7:00/km；可直接用或手动改；
-5. 默认实时模式：你每点一个拐点，页面自动把当前路线发送给程序；程序实时沿你画出的路线走。路线没画到的位置会停在端点，继续画线才继续前进；达到随机目标距离后自动结束。无需点保存。旧的“画完保存”流程用 `TSN_LIVE_DRAW=0` 启用。
+5. 默认实时模式：你每点一个拐点，页面自动把当前路线发送给程序；程序实时沿你画出的路线走（默认平滑）。路线没画到的位置会停在端点，继续画线才继续前进；3 个打卡点全部到达且距离达到目标后自动结束。无需点保存。旧的“画完保存”流程用 `TSN_LIVE_DRAW=0` 启用。
 
-地图页还会按账号、当前起点获取本趟打卡点：**每次只使用接口这次返回的 3 个点，不合并历史/池子里的其他点**；开始时只显示当前第一个，完成第一个打卡点后再跑约 200~300m 才出现剩余两个。点“获取/刷新打卡点”会替换点表，实时模式自动刷新关闭。地图显示时会从接口 GCJ-02 转成 WGS-84，回传前转回 GCJ-02，避免点位/路线整体偏移。地图上直接显示打卡点名称；后台仍使用完整 `pointList` 做上传校验。跑步进行中重新打开/刷新地图页时，服务端返回当前这趟的点表，不再调用 `getSetting`，避免换掉 identify 或使中途人脸 401。
+地图页还会按账号、当前起点获取本趟打卡点：**每次只使用接口这次返回的 3 个点，不合并历史/池子里的其他点**；开始时只显示当前第一个，完成第一个打卡点后再跑约 200~300m 才出现剩余两个。点“获取/刷新打卡点”会替换点表，实时模式自动刷新关闭。地图使用高德瓦片，接口、打卡点、手绘路线、实时轨迹统一用 GCJ-02 原始坐标，零纠偏（仅浏览器定位/地名搜索的 WGS-84 入口单独转换）。地图上直接显示打卡点名称；后台仍使用完整 `pointList` 做上传校验。跑步进行中重新打开/刷新地图页时，服务端返回当前这趟的点表，不再调用 `getSetting`，避免换掉 identify 或使中途人脸 401。
 
-上传阶段默认 `TSN_BYPASS_CHECKPOINTS=1`。路线没覆盖的打卡点会按时间补进 `okPointList`，但生成的轨迹不会为了它们绕路；默认 `TSN_STRICT_DRAWN_ROUTE=1` 且 `TSN_FORCE_CHECKPOINT_ROUTE=0`，去掉了手绘路线的平滑和自动补绕。若要把缺失点插入路径，显式设 `TSN_FORCE_CHECKPOINT_ROUTE=1`；服务端可能拿 GPS 轨迹核对打卡点，严格路线漏点有被判无效的风险。
+上传阶段默认 `TSN_BYPASS_CHECKPOINTS=1`。路线没覆盖的打卡点会按时间补进 `okPointList`，但生成的轨迹不会为了它们绕路；默认 `TSN_STRICT_DRAWN_ROUTE=0`（平滑）且 `TSN_FORCE_CHECKPOINT_ROUTE=0`（不自动补绕）；设 `TSN_STRICT_DRAWN_ROUTE=1` 才严格按手绘折线。若要把缺失点插入路径，显式设 `TSN_FORCE_CHECKPOINT_ROUTE=1`；服务端可能拿 GPS 轨迹核对打卡点，严格路线漏点有被判无效的风险。
 
 地图预览获取打卡点时会把整份 `exerciseSetting` 写入 `routes/prepared_setting.json`；开跑时优先复用这份设置（默认 30 分钟内），保证地图上看到的打卡点与本趟一致。缓存缺失或过期会重新获取并提示。
 
@@ -64,7 +64,7 @@ cd ~/Foray_project/tishineng-run-sim
 ./start.sh            # 或 python3 TiShiNengRunning/main.py
 ```
 
-主程序是终端菜单：先 `1 更新学校列表` → `2 授权账号` → `3 开始跑步`（选账号、类型 → 自动打开实时地图并实时获取打卡点 → 你边看边点路线；收到至少两个点后程序开始按实时画出的线移动，路线到头停在端点，达到目标距离后自动上传）。默认实时模式不需要在终端输入距离/配速。单独运行 `live_face.py --demo` 只是拍照测试，不连接跑步程序。
+主程序是终端菜单：先 `1 更新学校列表` → `2 授权账号` → `3 开始跑步`（选账号、类型 → 自动打开实时地图并实时获取打卡点 → 你边看边点路线；收到至少两个点后程序开始按实时画出的线移动，路线到头停在端点；打卡点没齐或距离不够都继续，全部打卡点到达且距离达标后自动上传）。默认实时模式不需要在终端输入距离/配速。单独运行 `live_face.py --demo` 只是拍照测试，不连接跑步程序。
 
 “开始跑步”流程：
 
@@ -73,14 +73,14 @@ cd ~/Foray_project/tishineng-run-sim
 - 目标距离默认随机 2.51~3.50km，避免超过 25 分钟合格上限；
 - 跑步中地图每秒刷新实际轨迹、当前位置、打卡点是否到达。
 
-可选环境变量：
+本机配置统一放项目根目录 `.env`（从 `.env.example` 复制，`.env` 不提交）；shell 环境变量优先于 `.env`。可选环境变量：
 
 ```bash
 TSN_ROUTE_FILE=/path/route.gpx
 TSN_START_LAT=31.2304 TSN_START_LON=121.4737
 TSN_PACE_SEC_PER_KM=360
 TSN_FACE_SOURCE=live TSN_LIVE_FACE_PORT=8765 TSN_FACE_TIMEOUT=180
-TSN_DEVICE_BRAND=OPPO TSN_DEVICE_MODEL=你的真机型号 TSN_OS_VERSION=14
+TSN_DEVICE_BRAND=你的设备品牌 TSN_DEVICE_MODEL=你的设备型号 TSN_OS_VERSION=14
 ```
 
 ### 4. 实时人脸抓拍
@@ -115,7 +115,7 @@ python3 validate_run_json.py tsn_run_drawn.json
 ## 仍然存在的检测面（需要设备/网络层解决）
 
 - 实时抓拍默认使用摄像头单张照片，能避免“复用档案照”；但服务端若要求眨眼/转头/读数等动作活体，单张照片仍可能不通过。`TSN_FACE_SOURCE=profile` 会回到档案照复用。仓库的私版人脸接口仍未接入跑步流程。
-- 设备画像默认品牌 OPPO，型号 `OPPO` 只是占位；服务端要是和账号历史记录的设备型号比对，请用 `TSN_DEVICE_MODEL`、`TSN_OS_VERSION` 填成真机值。
+- 设备画像代码只保留中性占位值；服务端要是和账号历史记录的设备型号比对，请在 `.env` 里填 `TSN_DEVICE_*` 真机值。
 - 公版环境字段 `d/f/m/h=0` 与 `environment.oppo` 仍是客户端写死的自证数据；服务端若校验真实设备安全 SDK 的签名/证明，这里对不上。
 - Python httpx 的 TLS 指纹、HTTP 版本、请求头顺序与 OkHttp 不同；网络出口也不是手机蜂窝/WiFi。强风控的服务端可能在接入层识别。
 - 不同学校的 `limitSpeed`、`limitStride`、`limitStepFrequency`、`isSequencePoint` 语义未完全确认；当前只保证物理量级合理，没有按每个学校阈值硬约束。
