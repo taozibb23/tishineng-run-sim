@@ -13,6 +13,9 @@ from PIL import Image
 from loguru import logger
 from sqlalchemy import select, func
 
+from env_loader import load_env
+load_env()
+
 from TiShiNengError import TiShiNengError
 from realistic_track import (DensePath, build_ok_points_for_upload, compute_ok_points, generate_auto_route, generate_run, load_route_file, build_natural_pace_schedule, haversine)
 from live_face import LiveFaceCapture
@@ -393,6 +396,7 @@ class TsnRunServer:
                 'checkpoints': normalize_checkpoints(shown_points),
                 'checkpoint_total': len(all_points),
                 'checkpoint_visible': len(shown_points),
+                'checkpoint_done': int(getattr(self, 'live_checkpoint_done', 0)),
                 'middle_faces': getattr(self, 'middleFacePoints', []),
                 'target_m': getattr(self, 'live_target_m', None),
                 'waiting': bool(getattr(self, 'live_waiting', False)),
@@ -440,9 +444,26 @@ class TsnRunServer:
             await self._fetch_latest_points()
 
     def _strict_drawn_route(self):
-        if os.environ.get('TSN_STRICT_DRAWN_ROUTE', '1').lower() in ('0', 'false', 'no', 'off'):
+        # 默认开启平滑；只有显式设为 1 才严格沿手绘折线。
+        if os.environ.get('TSN_STRICT_DRAWN_ROUTE', '0').lower() in ('0', 'false', 'no', 'off'):
             return False
         return bool(self.routeFile or os.environ.get('TSN_ROUTE_FILE'))
+
+    @staticmethod
+    def _finish_ready(cp_hit, distance_m, target_m):
+        """必须全部打卡点完成，且距离至少达到本趟目标和学校 2.5km 下限。"""
+        all_done = all(cp_hit) if cp_hit else True
+        return all_done and float(distance_m) >= max(float(target_m), 2500.0)
+
+    def _route_geometry_params(self):
+        """返回 (smooth_iters, simplify_tol)。严格模式关平滑；默认平滑但不做 RDP 简化。
+
+        实时画线的路线会持续追加点，简化（RDP）会让总长度在追加时缩短并导致
+        路线更新被丢弃；Chaikin 平滑本身只改折角，适合逐点增长的实时路线。
+        """
+        if self._strict_drawn_route():
+            return 0, 0.0
+        return 3, 0.0
 
     def _load_prepared_setting(self):
         """复用地图预览时保存的 exerciseSetting，保证预览打卡点就是本趟打卡点。"""
@@ -1023,23 +1044,25 @@ class TsnRunServer:
         route, _ = load_route_file(route_file)
         if len(route) < 2:
             raise TiShiNengError('实时路线至少需要两个点', 200000)
-        path = DensePath(route, False, simplify_tol=0.0, smooth_iters=0)
+        smooth_iters, simplify_tol = self._route_geometry_params()
+        path = DensePath(route, False, simplify_tol=simplify_tol, smooth_iters=smooth_iters)
         route_snapshot = list(route)
         self.live_route_total = path.total
 
         middle_targets = self._live_middle_thresholds_m(target_chord_m * 1.02)
         middle_done = [False] * len(middle_targets)
-        first_cp = (self.pointList or [None])[0]
+        cp_info = []
+        for cp in (self.pointList or []):
+            try:
+                cp_info.append((float(cp['latitude']), float(cp['longitude']),
+                                float(cp.get('okRadius') or 50),
+                                str(cp.get('content') or '')))
+            except (KeyError, TypeError, ValueError):
+                cp_info.append(None)
+        cp_hit = [False] * len(cp_info)
         first_cp_hit = False
         reveal_at_s = None
-        try:
-            first_cp_lat = float(first_cp['latitude']) if first_cp else None
-            first_cp_lon = float(first_cp['longitude']) if first_cp else None
-            first_cp_radius = float(first_cp.get('okRadius') or 50) if first_cp else 50.0
-        except (KeyError, TypeError, ValueError):
-            first_cp = None
-            first_cp_lat = first_cp_lon = None
-            first_cp_radius = 50.0
+        self.live_checkpoint_done = 0
         geo = []
         step_list = []
         current_s = 0.0
@@ -1088,10 +1111,12 @@ class TsnRunServer:
                 try:
                     new_route, _ = load_route_file(route_file)
                     if len(new_route) > len(route_snapshot):
-                        new_path = DensePath(new_route, False, simplify_tol=0.0, smooth_iters=0)
-                        if new_path.total + 1e-6 >= path.total:
+                        new_path = DensePath(new_route, False, simplify_tol=simplify_tol, smooth_iters=smooth_iters)
+                        # 平滑后的累计长度偶尔会因端点插值缩短一两分米；路线仍在追加就直接采用，位置按新路径继续。
+                        if new_path.total + 1e-6 >= current_s:
                             route_snapshot = list(new_route)
                             path = new_path
+                            current_s = min(current_s, path.total)
                 except Exception:
                     pass
 
@@ -1135,13 +1160,20 @@ class TsnRunServer:
 
                 add_point(now_ms, lat, lon, speed_report, steps_total, moved_s)
 
+                # 记录全部必打点；路线到头也要等点打完，不能用距离提前结束。
+                for i, info in enumerate(cp_info):
+                    if info is None or cp_hit[i]:
+                        continue
+                    if haversine(lat, lon, info[0], info[1]) <= info[2]:
+                        cp_hit[i] = True
+                        logger.info(f'实时画线：到达打卡点 {info[3] or (i + 1)}')
+
                 # 真实 App：完成第一个打卡点后再跑约 200~300m，剩余两个打卡点一起出现。
-                if first_cp is not None and not first_cp_hit:
-                    if haversine(lat, lon, first_cp_lat, first_cp_lon) <= first_cp_radius:
-                        first_cp_hit = True
-                        reveal_at_s = current_s + random.uniform(200.0, 300.0)
-                        self.live_reveal_at_m = reveal_at_s
-                        logger.info(f'到达第一个打卡点，剩余打卡点将在再跑约 {reveal_at_s - current_s:.0f}m 后显示')
+                if cp_info and not first_cp_hit and cp_hit[0]:
+                    first_cp_hit = True
+                    reveal_at_s = current_s + random.uniform(200.0, 300.0)
+                    self.live_reveal_at_m = reveal_at_s
+                    logger.info(f'到达第一个打卡点，剩余打卡点将在再跑约 {reveal_at_s - current_s:.0f}m 后显示')
                 if (first_cp_hit and reveal_at_s is not None
                         and current_s >= reveal_at_s
                         and self.live_visible_checkpoints < self.live_checkpoint_total):
@@ -1155,11 +1187,16 @@ class TsnRunServer:
                         await self.uploadFace(coordinates=f"{lat},{lon}", sleep=0, faceType=2)
                         middle_done[i] = True
 
+                finish_ready = self._finish_ready(cp_hit, sum_distance, target_chord_m)
+                self.live_checkpoint_done = sum(1 for hit in cp_hit if hit)
                 self.live_route_total = path.total
-                self.live_waiting = (path.total - current_s <= 1e-6) and (sum_distance < target_chord_m)
+                # 路线到头但打卡点未齐或距离不足，也属于等待继续画线。
+                self.live_waiting = (path.total - current_s <= 1e-6) and not finish_ready
                 self._write_live_run(geo, 'running')
 
-                if sum_distance >= target_chord_m:
+                # 先打完所有打卡点，再看本趟目标距离；任一条件不足就继续走/等画线。
+                if finish_ready:
+                    logger.info(f'本趟打卡点已全部到达且距离达到目标 {sum_distance / 1000.0:.3f}km，结束')
                     break
         except Exception:
             logger.exception('实时画线运行异常')
