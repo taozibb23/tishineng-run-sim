@@ -16,7 +16,7 @@
 | 起点抖动只用在 getSetting/人脸、轨迹用未抖动起点 | 删除随机起点抖动；getSetting、起始人脸、轨迹首点都基于同一条路线起点 |
 | 起始人脸时间早于轨迹开始时间 | start_timestamp 按当前时间重新推算（有脸 4–7s 后开始，无脸 1.5–3s 后）；起始人脸在开跑前约 1.8s 上传 |
 | 中途人脸永远为空 | 按服务端 `middleFaces` 的公里位置触发中途人脸（例如 `1.079` 在第 1.079km 处；该字段不是全程比例），坐标取轨迹该里程点，上传 type=2 |
-| 人脸复用账号档案照 | 新增 `live_face.py`：跑步期间启动本地抓拍页，开始/中途/结束人脸由手机或电脑摄像头现场拍摄并回传；`TSN_FACE_SOURCE=profile` 才回退档案照 |
+| 人脸复用账号档案照 | 新增 `live_face.py`：跑步期间启动本地抓拍页，开始/中途/结束人脸由手机或电脑摄像头现场拍摄并回传；账号底片加噪模式已停用 |
 | okPointList 按总时长均分值、无条件全部打卡 | 路线覆盖打卡点时按实际进入 `okRadius` 的时间生成；手绘路线默认平滑（`TSN_STRICT_DRAWN_ROUTE=0`、`TSN_FORCE_CHECKPOINT_ROUTE=0`），设 `TSN_STRICT_DRAWN_ROUTE=1` 可严格沿原折线；漏点默认用 `TSN_BYPASS_CHECKPOINTS=1` 补进 `okPointList` |
 | 公版人脸 multipart 声明 `image/png` 但内容是 JPEG | 改成 `image/jpeg`；私版同样修正文件名和 MIME |
 | 私版参数固定 `"version": "13"` | 与设备配置的 Android 版本一致；设备画像从 `.env`/真机属性/`device_profile.json` 读取，代码只保留中性占位值 |
@@ -80,6 +80,7 @@ TSN_ROUTE_FILE=/path/route.gpx
 TSN_START_LAT=31.2304 TSN_START_LON=121.4737
 TSN_PACE_SEC_PER_KM=360
 TSN_FACE_SOURCE=live TSN_LIVE_FACE_PORT=8765 TSN_FACE_TIMEOUT=180
+# 也可以：TSN_FACE_SOURCE=cache TSN_FACE_CACHE_DIR=face_cache
 TSN_DEVICE_BRAND=你的设备品牌 TSN_DEVICE_MODEL=你的设备型号 TSN_OS_VERSION=14
 ```
 
@@ -91,7 +92,23 @@ TSN_DEVICE_BRAND=你的设备品牌 TSN_DEVICE_MODEL=你的设备型号 TSN_OS_V
 - 手机与电脑在同一局域网时打开打印的局域网地址，普通 HTTP 下页面提供“打开摄像头拍照”按钮调用手机相机；
 - 局域网地址打不开时，先检查同一网段、路由器 AP 隔离、系统防火墙放行 TCP 端口；程序跑在 WSL/容器/远程主机时做端口转发。仍打不开就用本机页面 + 上传已有照片继续，不必依赖局域网；
 - 页面保持打开：开始/中途/结束人脸校验会自动变为绿色提示，自动抓拍或手动点击后回传；开始人脸未拍完时程序会等拍完后再定跑步开始时间；
-- 中途人脸提前约 20 秒提示，单次默认等待 180 秒；`TSN_FACE_SOURCE=profile` 可切回档案照方式。
+- 中途人脸提前约 20 秒提示，单次默认等待 180 秒；`TSN_FACE_SOURCE=cache` 可切到本地照片组。
+
+### 5. 本地人脸照片库（可选）
+
+`TSN_FACE_SOURCE=cache` 时，不再现场开摄像头，也不再从学校下载档案照，而是读取项目根目录 `face_cache/` 里的编号照片组：
+
+```text
+face_cache/1/01.jpg  02.jpg  03.jpg
+face_cache/2/01.jpg  02.jpg  03.jpg
+```
+
+- 每个有效文件夹必须有 `01`、`02`、`03` 三张照片；可以是 `.jpg`/`.jpeg`/`.png`/`.webp`，也可以没有后缀；
+- 开始人脸按 `01`，中途人脸按 `02`，结束人脸按 `03` 上传；
+- 每次开跑随机抽一组；抽到的组在本轮全部用完前不重复，最近 5 次抽过的组也不重复；抽完后再重置，仍避开最近 5 次；
+- 抽取进度保存在 `routes/face_cache_state.json`，删除这个文件可重置；
+- 本机照片不提交到 Git（`.gitignore` 已忽略），仓库只保留 `face_cache/1..10/` 目录和说明；
+- 用本项目拍一套：`python3 capture_face_cache.py --set 1`；也可以自己用手机拍好按文件名放入。
 
 ## 本地校验（不联网、不上传）
 
@@ -114,7 +131,7 @@ python3 validate_run_json.py tsn_run_drawn.json
 
 ## 仍然存在的检测面（需要设备/网络层解决）
 
-- 实时抓拍默认使用摄像头单张照片，能避免“复用档案照”；但服务端若要求眨眼/转头/读数等动作活体，单张照片仍可能不通过。`TSN_FACE_SOURCE=profile` 会回到档案照复用。仓库的私版人脸接口仍未接入跑步流程。
+- 实时抓拍默认使用摄像头单张照片，能避免“复用档案照”；但服务端若要求眨眼/转头/读数等动作活体，单张照片仍可能不通过。`cache` 也是静态图片轮换；仓库的私版人脸接口仍未接入跑步流程。
 - 设备画像代码只保留中性占位值；服务端要是和账号历史记录的设备型号比对，请在 `.env` 里填 `TSN_DEVICE_*` 真机值。
 - 公版环境字段 `d/f/m/h=0` 与 `environment.oppo` 仍是客户端写死的自证数据；服务端若校验真实设备安全 SDK 的签名/证明，这里对不上。
 - Python httpx 的 TLS 指纹、HTTP 版本、请求头顺序与 OkHttp 不同；网络出口也不是手机蜂窝/WiFi。强风控的服务端可能在接入层识别。

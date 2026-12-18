@@ -46,7 +46,7 @@
 - 检查点按轨迹实际进入半径的时间生成；
 - 公版起点设置、起始人脸与轨迹首点坐标保持一致；
 - 提供本地校验脚本，生成后可直接检查结果；
-- 公版人脸上传默认使用实时抓拍页面：开始/中途/结束人脸校验都在手机或电脑浏览器里现拍一张；设置 `TSN_FACE_SOURCE=profile` 才退回档案照。
+- 公版人脸上传支持两种方式：`live` 使用实时抓拍页面，开始/中途/结束人脸在手机或电脑浏览器里现拍；`cache` 使用本地 `face_cache/` 的编号照片组。账号底片加噪模式已停用。
 
 ## 快速开始
 
@@ -148,6 +148,26 @@ cd ~/Foray_project/tishineng-run-sim
 > 
 > 终端会打印 `http://127.0.0.1:8765/` 和局域网地址；本机用前者，手机/其他设备用后者（同一 WiFi、关闭路由器 AP 隔离、防火墙放行 TCP 端口）。端口被占用时会自动换到 8766/8767…，以终端实际打印为准。远程主机/WSL/容器运行时，需要把 8765 端口转发到能访问的本机地址；如果局域网始终连不上，直接用本机页面并点“上传已有照片”即可继续。
 
+### 4. 本地人脸照片库（可选）
+
+不想每次现场开摄像头时，可以把本人照片按“每套衣服 3 张”放进项目根目录的 `face_cache/`：
+
+```text
+face_cache/1/01.jpg  02.jpg  03.jpg
+face_cache/2/01.jpg  02.jpg  03.jpg
+face_cache/3/01.jpg  02.jpg  03.jpg
+```
+
+- 编号文件夹是照片组，1、2、3… 可以继续加；每个有效文件夹必须有 `01`、`02`、`03` 三张；
+- 程序开始时随机抽一套；本轮抽完的组在全部用完前不重复，最近 5 次抽过的组也不重复；抽完以后重新一轮，仍然避开最近 5 次；
+- 一次跑步按顺序使用：开始人脸 → `01`，中途人脸 → `02`，结束人脸 → `03`；
+- 上传前只在照片四角外缘改 2～4 个像素（单通道 ±1），不改中央面部，再以质量 95 保存 JPEG；
+- 只在本地读取，不向学校预注册、也不提前上传；`.env` 设 `TSN_FACE_SOURCE=cache` 启用；抽取进度记录在 `routes/face_cache_state.json`（运行时不提交）；
+- 照片不提交到仓库（已在 `.gitignore` 中忽略），仓库只保留编号文件夹和说明；换机器后放自己的照片；
+- 可以用本项目的抓拍页拍照片：`python3 capture_face_cache.py --set 1`，也可以自己拍好按文件名放进去。
+
+详细说明见 [`face_cache/README.md`](<face_cache/README.md>)。
+
 配置统一放在项目根目录的 `.env`（从 `.env.example` 复制；`.env` 已忽略、不提交）。shell 环境变量优先于 `.env`，`.env` 优先于代码默认值。可选环境变量：
 
 | 变量 | 作用 |
@@ -160,7 +180,9 @@ cd ~/Foray_project/tishineng-run-sim
 | `TSN_NATURAL_SPEED` | 默认 `1`：按距离分段随机速度，每段配速在 4:30~7:00/km，分段 150~500m、间隔 200~1000m；设为 `0` 回到旧的 AR 速度波动 |
 | `TSN_LIVE_DRAW` | 默认 `1`：开始跑步后实时取点、实时画线、位置跟线；设为 `0` 恢复旧的先画完保存再开跑 |
 | `TSN_DEVICE_BRAND` / `TSN_DEVICE_MODEL` / `TSN_OS_VERSION` / `TSN_ABI_LIST` | 本机设备画像，放在 `.env`；未配置且不在 Android 上运行时为占位值 `unknown`。也可复制 `device_profile.example.json` 为 `device_profile.json` 后填写 |
-| `TSN_FACE_SOURCE` | 默认 `live` 使用实时抓拍；设为 `profile` 退回账号档案照 |
+| `TSN_FACE_SOURCE` | 默认 `live` 使用实时抓拍；`cache` 使用 `face_cache/` 本地照片组（`profile` 账号底片加噪模式已停用） |
+| `TSN_FACE_CACHE_DIR` | 人脸照片库目录，默认 `face_cache`（相对项目根目录） |
+| `TSN_FACE_CACHE_STATE` | 照片组抽取进度，默认 `routes/face_cache_state.json` |
 | `TSN_LIVE_FACE_PORT` | 抓拍页面端口，默认 8765 |
 | `TSN_FACE_TIMEOUT` | 单次等待拍照超时秒数，默认 180 |
 | `TSN_OPEN_BROWSER` | 默认 `1`：启动抓拍页时自动用默认浏览器打开本机地址；设为 `0` 关闭 |
@@ -184,6 +206,8 @@ cd ~/Foray_project/tishineng-run-sim
 ├── tsn_path_sim.py              # 生成轨迹 JSON
 ├── simulate_run.py              # 直接导出 GPX
 ├── validate_run_json.py         # 轨迹自洽校验
+├── capture_face_cache.py        # 用浏览器拍一套人脸照片进 face_cache
+├── face_cache/                  # 编号照片组（真实照片不提交）
 ├── examples/
 │   └── route_drawn_sample.gpx   # 示例手绘路线
 ├── vendor/leaflet/              # 本地 Leaflet 资源
@@ -191,6 +215,7 @@ cd ~/Foray_project/tishineng-run-sim
     ├── main.py
     ├── realistic_track.py
     ├── live_face.py             # 手机/电脑浏览器实时人脸抓拍
+    ├── face_cache.py            # 本地照片组抽取（不重复）
     ├── tsnRunServer.py
     └── ...
 ```
@@ -214,7 +239,7 @@ python3 validate_run_json.py tsn_run_drawn.json
 
 ## 已知限制
 
-- 实时抓拍默认使用摄像头单张照片，满足“本次拍摄、与档案照不同”的目标；若服务端要求眨眼/转头等动作活体检测，单张照片仍可能通不过。`TSN_FACE_SOURCE=profile` 模式会复用账号档案照，检测面更高；
+- 实时抓拍默认使用摄像头单张照片，满足“本次拍摄、与档案照不同”的目标；若服务端要求眨眼/转头等动作活体检测，单张照片仍可能通不过。`cache` 模式会轮换本地照片组，仍是静态图片；账号底片加噪模式已停用；
 - 设备画像从 `.env`、真机属性或 `device_profile.json` 读取；代码只保留中性占位值，具体设备不写死。
 - 公版 `environment.oppo`、`d/f/m/h` 为客户端自证字段，若服务端校验真实设备证明，会出现不一致；
 - Python httpx 的 TLS/HTTP 指纹与真实 App 的 OkHttp 存在差异；

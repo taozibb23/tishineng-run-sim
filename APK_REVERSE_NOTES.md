@@ -131,7 +131,7 @@ App 字符串里仍有旧的 `appSecret`（e816…）和公版 `appId`（c929…
 ## 真机账号端到端测试（2026-12-16）
 
 - 测试参数：肇庆学院、阳光跑、3.0km、配速 6'00"/km、起点为电子围栏中心附近、seed=2。
-- 使用 `TSN_FACE_SOURCE=profile`（服务器登记的本人底片加少量随机像素）完成开始 / 中途 / 结束三次人脸，三次均返回 `code=0, msg=跑步人脸识别成功！`。
+- 使用 `TSN_FACE_SOURCE=profile`（服务器登记的本人底片加少量随机像素）完成开始 / 中途 / 结束三次人脸，三次均返回 `code=0, msg=跑步人脸识别成功！`。该模式现已停用，当前只保留 live/cache 两种人脸来源。
 - 开始时间 14:23:44，结束时间 14:41:50，用时 1080s；`addExerciseRecord` 返回成功，`getExerciseRecord` 校验通过；`sumExerciseRecord` 返回 `sunRun.succeed=1, runSportRange=3.0`。
 - 测试过程中因 multipart 被 WAF 拒绝 2 次、运行中恶意轮询后主动中止 1 次，共消耗 3 次“今日已取消跑步”额度；之后成功提交。
 - 结论：当前学校的公版旧接口 `/exercise/.../2a36d143/...` 仍可完成整套提交；`livingFace=1` 不阻止服务器登记底片；运行中反复请求 `getSetting` 会破坏本次点表，应关闭。
