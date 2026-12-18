@@ -26,6 +26,9 @@ ROOT = Path(__file__).resolve().parent
 ROUTES = ROOT / "routes"
 sys.path.insert(0, str(ROOT / "TiShiNengRunning"))
 
+from env_loader import load_env  # noqa: E402
+load_env()
+
 from checkpoint_utils import extract_setting_points, normalize_checkpoints  # noqa: E402
 
 
@@ -146,7 +149,7 @@ def validate_payload(data):
         "pace": pace,
         "pace_sec_per_km": round(pace_sec, 2),
         "drawn_length_m": round(drawn, 1) if drawn is not None else None,
-        "coord_sys": str(data.get("coord_sys") or "wgs84").lower(),
+        "coord_sys": str(data.get("coord_sys") or "gcj02").lower(),
     }
 
 

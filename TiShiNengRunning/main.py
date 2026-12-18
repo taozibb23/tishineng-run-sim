@@ -19,6 +19,9 @@ from loguru import logger
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
+from env_loader import load_env
+load_env()
+
 from TiShiNengSdkPrivate import TiShiNengPrivate
 from database import get_db, init_db
 from models import TsnAccount_Model
@@ -26,7 +29,6 @@ from services.tsnSchool.tsnSchoolDao import getSchoolListDao, addOrUpdateSchool
 from tsnClient import tsnPasswordAuthServer, getTsnClientById
 from tsnRunServer import TsnRunServer, TsnRunType
 from realistic_track import load_route_meta
-from coord_convert import gcj02_to_wgs84
 from spiderServer import startSpider
 
 def _project_root():
@@ -459,11 +461,8 @@ class TsnCliManager:
                         old_route = json.loads(latest.read_text(encoding="utf-8"))
                         waypoints = old_route.get("waypoints") or []
                         if waypoints:
-                            lat0, lon0 = float(waypoints[0]["lat"]), float(waypoints[0]["lon"])
-                            coord_sys = str(old_route.get("coord_sys", "wgs84")).lower()
-                            if coord_sys in ("gcj02", "gcj-02", "gcj"):
-                                lat0, lon0 = gcj02_to_wgs84(lat0, lon0)
-                            center = (lat0, lon0)
+                            # 地图与路线统一 GCJ-02，地图中心直接用原始坐标，零纠偏。
+                            center = (float(waypoints[0]["lat"]), float(waypoints[0]["lon"]))
                     except (ValueError, TypeError, KeyError, OSError):
                         center = None
                 if center is None:
@@ -474,11 +473,9 @@ class TsnCliManager:
                         campus = (old_setting.get('campusList') or [{}])[0]
                         old_points = campus.get('point') or []
                         if old_points:
-                            # 学校设置里的坐标是 GCJ-02；地图/OSM 用 WGS-84，这里先转换再给浏览器。
-                            lat0, lon0 = gcj02_to_wgs84(
-                                float(old_points[0].get('latitude')),
-                                float(old_points[0].get('longitude')))
-                            center = (lat0, lon0)
+                            # 学校设置、高德地图同为 GCJ-02，原始坐标直接给地图。
+                            center = (float(old_points[0].get('latitude')),
+                                      float(old_points[0].get('longitude')))
                     except (ValueError, TypeError, KeyError, OSError, IndexError):
                         center = None
                 live_mode = os.environ.get('TSN_LIVE_DRAW', '1').lower() not in ('0', 'false', 'no', 'off')
