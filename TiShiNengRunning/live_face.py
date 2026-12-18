@@ -181,7 +181,7 @@ async function poll() {
     const pending = state.pending || [];
     const req = pending[0] || null;
     if (req) {
-      const name = ({ 0: '演示拍照', 1: '开始人脸', 2: '中途人脸', 3: '结束人脸' })[req.faceType] || '人脸';
+      const name = req.label || ({ 0: '演示拍照', 1: '开始人脸', 2: '中途人脸', 3: '结束人脸' })[req.faceType] || '人脸';
       if (!currentReq || currentReq.id !== req.id) {
         autoScheduledReq = null;
         autoDeadline = 0;
@@ -299,7 +299,7 @@ class LiveFaceCapture:
         print("实时人脸抓拍：请用手机或电脑浏览器打开下面地址并保持页面打开", flush=True)
         for u in urls:
             print("  " + u, flush=True)
-        print("开始/中途/结束人脸时会提示拍照；TSN_FACE_SOURCE=profile 可切回档案照。", flush=True)
+        print("开始/中途/结束人脸时会提示拍照；也可以用 TSN_FACE_SOURCE=cache 读取本地照片组。", flush=True)
         print("=" * 62 + "\n", flush=True)
         if not self.demo and os.environ.get("TSN_OPEN_BROWSER", "1").lower() not in ("0", "false", "no", "off"):
             try:
@@ -328,7 +328,7 @@ class LiveFaceCapture:
             self._thread.join(timeout=2)
             self._thread = None
 
-    def request_face(self, face_type=1, due_ms=None):
+    def request_face(self, face_type=1, due_ms=None, label=None):
         rid = uuid.uuid4().hex[:10]
         now_ms = int(time.time() * 1000)
         with self._lock:
@@ -340,6 +340,7 @@ class LiveFaceCapture:
             self._requests[rid] = {
                 "id": rid,
                 "faceType": int(face_type),
+                "label": str(label or ""),
                 "created": now_ms,
                 "due": int(due_ms) if due_ms is not None else now_ms,
                 "captured": False,
@@ -356,6 +357,7 @@ class LiveFaceCapture:
                     pending.append({
                         "id": r["id"],
                         "faceType": r["faceType"],
+                        "label": r.get("label", ""),
                         "due": r["due"],
                         "waitMs": max(0, r["due"] - now_ms),
                     })

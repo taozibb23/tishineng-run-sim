@@ -12,3 +12,19 @@ logs/
 .env
 .venv/
 venv/
+
+# 本机人脸照片库（只提交目录结构和说明，不提交真实人脸照片）
+face_cache/*/*.jpg
+face_cache/*/*.jpeg
+face_cache/*/*.png
+face_cache/*/*.webp
+face_cache/*/*.JPG
+face_cache/*/*.JPEG
+face_cache/*/*.PNG
+face_cache/*/*.WEBP
+face_cache/*/01
+face_cache/*/02
+face_cache/*/03
+# 不论扩展名，face_cache 编号子目录内的真实照片都不提交，只保留 .gitkeep
+face_cache/*/*
+!face_cache/*/.gitkeep
